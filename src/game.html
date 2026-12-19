@@ -776,7 +776,7 @@ function loop(ts){
 // court's camera at their depth, foot point on the ground. Which frame shows is read off the ball's own clock, tau =
 // seconds since the hit (negative before), with hard cuts, so they keep time at any refresh rate and replay with the
 // ghost replay. No random draws: the daily is untouched. If the sheet doesn't load, the game plays without figures.
-const FIG = { near:'#1F3A5F', kit:'#FFFFFF', ball:'#D6E23A', night:0.12 };   // night: white lift on the sprites under the floodlights
+const FIG = { ball:'#D6E23A', night:0.12 };   // night: white lift on the sprites under the floodlights
 // One row of 400 x 560 frames; every frame's foot point at (200, 548); 420 sheet px = 1.85 m
 const SHEET = { w:400, h:560, ax:200, ay:548, ppm:420/1.85, frames:['ready','backswing','contact','follow','toss','trophy','serve','split'] };
 // Points measured on the sheet, in a frame's own pixels: the racket head in the contact and serve frames, the tossing
@@ -861,45 +861,46 @@ function drawPartner(b){
   const feet=proj(x,y,0), at=hop ? proj(x,y,hop) : feet;
   drawSprite('split', at.sx, at.sy, feet.d, b.cond==='night');
 }
-// The judge's own hands and forearms, lower centre, from the chair. Resting on the knees; OUT: the right arm out to the
-// side, low, running off the right edge with the index pointing, held 600 ms; IN: both hands sweep flat, palms down,
-// held 400 ms; overruled: back to the knees slowly over 800 ms. Keyed to the wall clock of the call, so the ghost replay
-// doesn't rewind them. They are drawn inside the bottom 14% of the court area (above the chair rail), and always stay
-// at least 5% of the court's height below the landing spot, sliding lower when they must, so they never cover it.
+// The judge's own hands and forearms, lower centre, from the chair: frames of the sheet brand/hands.png. Resting on the
+// knees; OUT: the right hand drops out of sight and comes back up as the arm pointing out to the side, held 600 ms; IN:
+// both hands move in, palms down, held 400 ms; overruled: back to the knees slowly over 800 ms. Keyed to the wall clock
+// of the call, so the ghost replay doesn't rewind them. They are drawn inside the bottom 14% of the court area (above the
+// chair rail), and always stay at least 5% of the court's height below the landing spot, sliding lower when they must, so
+// they never cover it. If the sheet doesn't load, the game plays without hands.
 let judgeSig=null;   // { call, right, at } from resolve()
-const HANDS = { reach:0.12, holdOut:0.6, holdIn:0.4, back:0.25, drop:0.8, clear:0.05, band:0.14, tall:60 };   // tall: the drawing's height above `bottom`, in its own units
+const HANDS = { reach:0.12, holdOut:0.6, holdIn:0.4, back:0.25, drop:0.8, clear:0.05, band:0.14, wide:0.8 };   // wide: at most this share of the court's width
+// Three rows of 1360 x 285, each a pair of hands cut off flat at the row's foot: the left hand in the left half, the right
+// in the right. shift: how much further in the hands are in the IN row than at rest, in sheet px.
+const HAND_SHEET = { w:1360, h:285, rows:{ rest:0, in:1, out:2 }, shift:125 };
+let handImg=null;
+function loadHands(){
+  try{
+    if(typeof Image==='undefined') return;
+    const im=new Image(); im.onload=()=>{ handImg=im; }; im.src='brand/hands.png';
+  }catch(e){}
+}
 function handsTop(bottom){   // the top of the hands' area: inside the bottom band, and never above the landing spot's clearance
   const land = ball ? proj(ball.xL,ball.yL,0).sy : 0;
   return Math.max(bottom*(1-HANDS.band), land+HANDS.clear*H);
 }
 function drawHands(now, bottom){
-  const band=bottom*HANDS.band, k=Math.min(W/720, H/480, band/HANDS.tall), dy=handsTop(bottom)-(bottom-band);   // dy: how far the hands slid down
-  const rest={ l:[W/2-95*k, bottom-26*k], r:[W/2+95*k, bottom-26*k] };
-  let pose={ l:rest.l, r:rest.r, out:0, flat:0 };
+  if(!handImg) return;
+  const A=HAND_SHEET, half=A.w/2, band=bottom*HANDS.band, k=Math.min(band/A.h, W*HANDS.wide/A.w), dy=handsTop(bottom)-(bottom-band);   // dy: how far the hands slid down
   const s=judgeSig && !attract ? judgeSig : null;
+  let k1=0;   // 0 = at rest, 1 = the signal
   if(s){
-    const e=now-s.at/1000, sig = s.call==='out' ? { l:rest.l, r:[W-30*k, bottom-34*k], out:1, flat:0 } : { l:[W/2-62*k, bottom-42*k], r:[W/2+62*k, bottom-42*k], out:0, flat:1 };
-    const hold = s.call==='out' ? HANDS.holdOut : HANDS.holdIn;
-    const k1 = e<HANDS.reach ? ease(e/HANDS.reach) : s.right ? 1-ease((e-hold)/HANDS.back) : 1-ease((e-HANDS.reach)/HANDS.drop);
-    const mixp=(a,b)=>[a[0]+(b[0]-a[0])*k1, a[1]+(b[1]-a[1])*k1];
-    pose={ l:mixp(rest.l,sig.l), r:mixp(rest.r,sig.r), out:sig.out*k1, flat:sig.flat*k1 };
+    const e=now-s.at/1000, hold = s.call==='out' ? HANDS.holdOut : HANDS.holdIn;
+    k1 = e<HANDS.reach ? ease(e/HANDS.reach) : s.right ? 1-ease((e-hold)/HANDS.back) : 1-ease((e-HANDS.reach)/HANDS.drop);
   }
-  const elbow={ l:[W/2-165*k, bottom+70*k], r:[W/2+165*k, bottom+70*k] };
-  // OUT: the elbow swings out under the right edge, so the forearm runs low and nearly flat into the corner and off it
-  if(pose.out) elbow.r=[elbow.r[0]+(W-210*k-elbow.r[0])*pose.out, elbow.r[1]+(bottom+12*k-elbow.r[1])*pose.out];
-  cx.save(); cx.beginPath(); cx.rect(0, bottom-band+dy, W, H); cx.clip(); cx.translate(0,dy); cx.lineCap='round';
-  for(const h of ['l','r']){
-    const w=pose[h], el=elbow[h], a=Math.atan2(w[1]-el[1], w[0]-el[0]);
-    const c=Math.cos(a), sn=Math.sin(a), cw=[w[0]-c*8*k, w[1]-sn*8*k];   // cw: the cuff, just short of the wrist
-    cx.lineCap='butt'; cx.strokeStyle=FIG.near; cx.lineWidth=30*k; cx.beginPath(); cx.moveTo(el[0],el[1]); cx.lineTo(cw[0],cw[1]); cx.stroke();   // sleeve
-    cx.strokeStyle=FIG.kit; cx.lineWidth=30*k; cx.beginPath(); cx.moveTo(cw[0],cw[1]); cx.lineTo(cw[0]+c*5*k, cw[1]+sn*5*k); cx.stroke();   // white cuff band
-    // the hand, a mitten silhouette: palm then fingers, along the forearm; for IN it turns flat, palm down and wide
-    const flat=pose.flat, ang=a*(1-flat), hc=Math.cos(ang), hs=Math.sin(ang), hx=w[0]+hc*12*k, hy=w[1]+hs*12*k;
-    cx.fillStyle='#2C4A70'; cx.beginPath(); cx.ellipse(hx,hy,(14+6*flat)*k,(12-2*flat)*k,ang,0,7); cx.fill();
-    const out = h==='r' && pose.out>0.5;
-    if(!out){ cx.beginPath(); cx.ellipse(hx+hc*14*k, hy+hs*14*k, (11+5*flat)*k, (10-2*flat)*k, ang, 0, 7); cx.fill(); }   // fingers together
-    else { cx.beginPath(); cx.ellipse(hx+hc*9*k, hy+hs*9*k, 9*k, 10*k, ang, 0, 7); cx.fill();                              // curled fingers
-      cx.strokeStyle='#2C4A70'; cx.lineCap='round'; cx.lineWidth=7*k; cx.beginPath(); cx.moveTo(hx+hc*10*k, hy+hs*10*k-4*k); cx.lineTo(hx+hc*36*k, hy+hs*36*k-4*k); cx.stroke(); }   // index finger, pointing off the edge
+  // side 0 = left, 1 = right; x: sheet px towards the middle; down: share of the hand's height it has dropped
+  const hand=(row, side, x, down)=>cx.drawImage(handImg, side*half, A.rows[row]*A.h, half, A.h, W/2+((side-1)*half+(side?-x:x))*k, bottom-A.h*k*(1-down), half*k, A.h*k);
+  cx.save(); cx.beginPath(); cx.rect(0, bottom-band+dy, W, H); cx.clip(); cx.translate(0,dy);
+  if(k1 && s.call==='in'){
+    const signal=k1>0.5, x=(signal ? k1-1 : k1)*A.shift;   // the frames change mid-move, with the hands in the same place
+    hand(signal?'in':'rest',0,x,0); hand(signal?'in':'rest',1,x,0);
+  }else{
+    hand('rest',0,0,0);
+    hand(k1>0.5?'out':'rest', 1, 0, 1-Math.abs(2*k1-1));   // the right hand changes while it is out of sight
   }
   cx.restore();
 }
@@ -2112,8 +2113,8 @@ function sportText(){ // the call buttons' words, from SPORT
 // Into play: on a game portal, and for anyone who has never made a call, straight to the first tournament's card (its
 // Play is the one click); returning players on the site get the menu.
 function start(){
-  if(badminton){ sportText(); badminton.start(); return; }
-  booted=true; loadSheet(); sportText(); if(PORTAL) $('legal').hidden=true; hud(); setPitch(6); newBall(); ball.vis=false; drawScene(0);
+  if(badminton){ loadHands(); sportText(); badminton.start(); return; }
+  booted=true; loadSheet(); loadHands(); sportText(); if(PORTAL) $('legal').hidden=true; hud(); setPitch(6); newBall(); ball.vis=false; drawScene(0);
   PORTAL || ST.calls===0 ? careerStart() : menu();
 }
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start();
