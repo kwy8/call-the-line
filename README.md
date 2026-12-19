@@ -39,6 +39,12 @@ npm run check:layout # just the layout check (needs: npx playwright install chro
 
 `scripts/check-worker.mjs` runs the leaderboard Worker's request handler against an in-memory KV: one score per player per day, the validation rules, name cleaning, ordering and rank, the rate limit and CORS. `scripts/check.mjs` also plays the game's own scoring to confirm the Worker's score bounds match it.
 
+## Badminton prototype
+
+Open the game with `?sport=badminton` for a practice-only badminton prototype: a back boundary or doubles sideline chair at random, four shots (clear, smash, drive, flick serve) or a mix, a ¼-speed replay and a close-up of the cork's contact patch after every call. It has no tiers, daily, leaderboard, ads or saved stats, and without the parameter none of it runs. It lives in one block near the end of the script in `src/game.html` (`const badminton`), with its own court, drag flight and hall; `SHOTS` there holds the contact heights, launch speeds and landing zones. The judge's view follows the shuttle and is exactly the fixed view along the line from first contact.
+
+`scripts/check-badminton.mjs` (part of `npm run check`) makes 400 shuttles per chair and shot, re-flies each with its own integrator to confirm it clears the net between the posts and lands where intended, tests the verdict against the cork patch, checks the shuttle stays in the picture, and prints landing speed and descent angle ranges.
+
 ## Daily leaderboard
 
 The daily has an optional public leaderboard, served by a Cloudflare Worker in `worker/` with one KV namespace. The game talks to it at `API_BASE` (top of the script in `src/game.html`, default `https://api.calltheline.site`) and stays fully playable when it can't be reached: every request times out after 6 s and falls back to a message.

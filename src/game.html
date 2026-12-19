@@ -271,6 +271,9 @@ const API_BASE = 'https://api.calltheline.site';
 // Running inside CrazyGames (the portal page or its game-files frame): load their SDK, report gameplay, no outbound links.
 const PORTAL = /(^|\.)crazygames\.com$/.test(location.hostname || '');
 
+// The badminton prototype, reachable only with ?sport=badminton (see the block near the end of the script)
+const BADMINTON = new URLSearchParams(location.search||'').get('sport')==='badminton';
+
 // ---------- Sport: everything tennis-specific, in one place ----------
 // Court in metres: x runs across the court, y along it from the outer edge of the near baseline (y = 0); the right
 // singles sideline is at x = 0 and the court lies at x < 0. The rest of the script reads these through the short
@@ -949,7 +952,7 @@ function startPoint(){
   schedulePock(tStart-ball.t0*1000);   // the bounce happens -t0 s after the hit
 }
 function setButtons(on){ $('btnIn').disabled=!on; $('btnOut').disabled=!on; $('rulesBtn').disabled=on; $('statsBtn').disabled=on; }
-function makeCall(c){ if(S.phase!=='window'||resolved) return; resolve(c,(performance.now()-callT)/1000); }
+function makeCall(c){ if(badminton){ badminton.call(c); return; } if(S.phase!=='window'||resolved) return; resolve(c,(performance.now()-callT)/1000); }
 function resolve(call, elapsed){
   resolved=true; S.phase='review'; setButtons(false);
   const right = call!==null && (call==='in')===ball.isIn;
@@ -1331,7 +1334,7 @@ function dailySeat(key){ return pickSeat(TIERS.length, seeded('ctl-daily-seat-'+
 function dailyMatch(key){ return seeded('ctl-daily-match-'+key)()<0.5 ? 'singles' : 'doubles'; }
 function dailyCond(key){ return pickCond(DAILY_LEVELS[dailyLevel(key)].tier, seeded('ctl-daily-cond-'+key)()); }
 function dailyLevel(key){ return Math.min(DAILY_LEVELS.length-1, Math.floor(seeded('ctl-daily-level-'+key)()*DAILY_LEVELS.length)); }  // index into DAILY_LEVELS
-function rulesCard(){ sideCard(`<h2>Rules</h2>${RULES}<div class="row"><button class="btn" id="go">Back</button></div>`); }
+function rulesCard(){ sideCard(`<h2>Rules</h2>${badminton?badminton.rules:RULES}<div class="row"><button class="btn" id="go">Back</button></div>`); }
 function statsCard(){
   const pct=ST.calls?Math.round(100*ST.correct/ST.calls):0, chip=(v,k)=>`<span class="chip"><b>${v}</b> ${k}</span>`;
   sideCard(`
@@ -1714,7 +1717,7 @@ function hud(){
 // A card over the court. attract: a pre-play card, over the court playing itself (attract mode), dimmed
 function card(html, { attract:on=false }={}){
   $('card').innerHTML=html; $('overlay').hidden=false; $('homeWrap').hidden=false;
-  $('overlay').classList.toggle('attract', on); on ? startAttract() : stopAttract();
+  $('overlay').classList.toggle('attract', on); on && !badminton ? startAttract() : stopAttract();
 }
 function hideOverlay(){ $('overlay').hidden=true; }
 
@@ -1734,6 +1737,7 @@ document.addEventListener('keydown', e=>{
 });
 let homeArm=0;
 $('home').onclick=()=>{
+  if(badminton){ badminton.start(); return; }
   const midRun = S.mode!=='practice' && (S.phase==='flight'||S.phase==='window'||S.phase==='review'||(S.phase==='idle'&&(S.score>0||S.tier>0)));  // practice: leave at once
   const el=$('home');
   if(midRun && !homeArm){ el.textContent='Quit run? Tap again'; el.classList.add('confirm'); homeArm=setTimeout(disarmHome,3000); return; }
@@ -1752,6 +1756,355 @@ function renderMute(){ // speaker with sound waves, or with a slash through it w
 $('mute').onclick=()=>{ S.muted=!S.muted; if(S.muted) cancelPock(); renderMute(); try{localStorage.setItem('ctl.mute',S.muted?'1':'0')}catch(e){} };
 renderMute();
 
+// ---------- Badminton prototype (?sport=badminton only) ----------
+// Practice mode only, and self-contained: its own court, flight, hall, shuttle and review. It shares the tennis game's
+// canvas, proj() and cam, cards, call buttons, landing sound and the judge's hands. It saves nothing, shows no ads and
+// is null without the parameter, so the tennis game never runs any of it.
+// Court in metres: x across from the centre line, y along it from the outer edge of the near back boundary (y = 0), z up.
+const badminton = !BADMINTON ? null : (function(){
+  const C = {
+    length:13.40, net:6.70, half:3.05, singlesHalf:2.59, line:0.04,   // half widths are to the outer edge of each sideline
+    shortService:1.98, longService:0.76,                              // from the net; inside the back boundary (doubles)
+    netCentre:1.524, netPost:1.55, netDepth:0.76,
+  };
+  const SHUTTLE = { corkR:0.013, skirtR:0.0325, length:0.085, patchR:0.010, vt:6.8 };   // patchR: the 20 mm contact patch
+  const BACK = SHUTTLE.length-SHUTTLE.corkR;   // from the cork's centre, the point that is simulated, to the skirt's rim
+  const DRAG = G/(SHUTTLE.vt*SHUTTLE.vt), STEP = 0.004, DEG = Math.PI/180;
+  const JUDGE = { eye:1.1, behind:3, aim:1.5 };
+  const NET_CLEAR = 0.04;      // the cork's centre passes at least this far over the net, so the skirt clears it too
+  const MIN_DESCENT = 18*DEG;  // any flatter and the skirt would reach the floor before the cork
+  const LEAD = 0.7, TIP = 0.15;   // s of wind-up before the hit; s the shuttle takes to tip onto its side
+  // Two chairs. A back boundary judge works a singles match, where the back boundary is also the long service line; a
+  // doubles sideline is only ever judged in doubles.
+  const SEATS = {
+    boundary: { name:'back boundary line', match:'Singles', axis:'y', line:0,      cam:[C.half+JUDGE.behind, C.line/2], yaw:-Math.PI/2 },
+    sideline: { name:'doubles sideline',   match:'Doubles', axis:'x', line:C.half, cam:[C.half-C.line/2, -JUDGE.behind], yaw:0 },
+  };
+  // y, z, speed: the contact point and launch speed. angle: the launch angles searched, in degrees above horizontal; the
+  // range only rises (or only falls) across each band, so bisection finds the one launch that lands on the spot.
+  // deep: landing distance in from the back boundary, for the sideline chair. wide: landing distance either side of the
+  // centre line, for the back boundary chair.
+  const SHOTS = {
+    clear: { name:'Clear',       y:[10.6,13.2], z:[2.3,2.8], speed:[45,65],  angle:[22,62],  deep:[0.15,0.75], wide:[0,2.3] },
+    smash: { name:'Smash',       y:[8.6,12.2],  z:[2.6,3.0], speed:[70,100], angle:[-40,-2], deep:[0.4,4.2],   wide:[1.7,2.4] },
+    drive: { name:'Drive',       y:[8.0,11.5],  z:[1.4,1.9], speed:[35,50],  angle:[-10,10], deep:[0.4,4.0],   wide:[0,2.3] },
+    flick: { name:'Flick serve', y:[C.net+C.shortService+0.05, C.net+C.shortService+0.5], z:[0.8,1.1], speed:[18,30], angle:[32,62], deep:[0.9,1.6], wide:[0.2,2.3], serve:true },
+  };
+  const TYPES = Object.keys(SHOTS);
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), lerp=(a,b,k)=>a+(b-a)*k;
+  const between=([a,b])=>lerp(a,b,Math.random()), sign=()=>Math.random()<0.5?-1:1;
+
+  // ---------- Flight: gravity and quadratic drag, in the vertical plane through the hitter and the landing spot ----------
+  function accel(u,w){ const k=DRAG*Math.hypot(u,w); return [-k*u, -G-k*w]; }
+  // From height z0 at speed v and launch angle a until the cork touches the floor (its centre at corkR), in fixed RK4
+  // steps. path, when given, collects [t, s, z, u, w]: time, horizontal distance, height, and their speeds.
+  function fly(v, a, z0, path){
+    let t=0, s=0, z=z0, u=v*Math.cos(a), w=v*Math.sin(a); const h=STEP;
+    path?.push([t,s,z,u,w]);
+    for(;;){
+      const [a1,b1]=accel(u,w), [a2,b2]=accel(u+a1*h/2,w+b1*h/2), [a3,b3]=accel(u+a2*h/2,w+b2*h/2), [a4,b4]=accel(u+a3*h,w+b3*h);
+      const s2=s+h*(u+h/6*(a1+a2+a3)), z2=z+h*(w+h/6*(b1+b2+b3)), u2=u+h/6*(a1+2*a2+2*a3+a4), w2=w+h/6*(b1+2*b2+2*b3+b4);
+      if(z2<=SHUTTLE.corkR){
+        const k=(z-SHUTTLE.corkR)/(z-z2), end=[t+h*k, lerp(s,s2,k), SHUTTLE.corkR, lerp(u,u2,k), lerp(w,w2,k)];
+        path?.push(end); return end;
+      }
+      t+=h; s=s2; z=z2; u=u2; w=w2; path?.push([t,s,z,u,w]);
+    }
+  }
+  // The launch angle within band that carries the shuttle `dist` metres, by bisection; null when the band can't reach it
+  function solveAngle(v, z0, dist, band){
+    let [a,b]=band.map(d=>d*DEG); const miss=x=>fly(v,x,z0)[1]-dist; const fa=miss(a);
+    if(fa*miss(b)>0) return null;
+    for(let i=0;i<45;i++){ const m=(a+b)/2; if(miss(m)*fa>0) a=m; else b=m; }
+    return (a+b)/2;
+  }
+  // [s, z, u, w] at time t (s since the hit): a cubic between steps, so the path doesn't depend on the frame rate
+  function along(path, t){
+    const i=clamp(Math.floor(t/STEP),0,path.length-2), p=path[i], q=path[i+1], h=q[0]-p[0]||1e-9, k=clamp((t-p[0])/h,0,1);
+    const k2=k*k, k3=k2*k, cubic=(a,b,da,db)=>(2*k3-3*k2+1)*a+(k3-2*k2+k)*h*da+(3*k2-2*k3)*b+(k3-k2)*h*db;
+    return [cubic(p[1],q[1],p[3],q[3]), cubic(p[2],q[2],p[4],q[4]), lerp(p[3],q[3],k), lerp(p[4],q[4],k)];
+  }
+  const netHeight = x => lerp(C.netCentre, C.netPost, Math.min(1,Math.abs(x)/C.half));
+
+  // One shuttle for a seat: the landing spot first (its margin from the judged line as at tennis Club level), then a
+  // hitter and a launch speed for the shot, then the launch angle. Anything that can't be played is drawn again.
+  function make(seatId, shot){
+    const seat=SEATS[seatId], Z=SHOTS[shot];
+    for(let tries=1; tries<=2000; tries++){
+      // m: the gap between the patch's nearest edge and the line's outer edge; negative = touching or inside, so in
+      const m=(Math.random()<0.22 ? between([0.06,0.22]) : between(TIERS[0].margin))*sign(), r=SHUTTLE.patchR;
+      const xL = seat.axis==='x' ? seat.line+m+r : between(Z.wide)*sign(), yL = seat.axis==='x' ? between(Z.deep) : seat.line-m-r;
+      // a serve comes from the service court diagonally opposite
+      const xo = Z.serve ? -Math.sign(xL)*between([0.2,1.5]) : between([-2.6,2.6]), yo=between(Z.y), zo=between(Z.z), v=between(Z.speed);
+      const dist=Math.hypot(xL-xo,yL-yo), angle=solveAngle(v,zo,dist,Z.angle);
+      if(angle===null) continue;
+      const path=[], end=fly(v,angle,zo,path), ux=(xL-xo)/dist, uy=(yL-yo)/dist, sNet=(C.net-yo)/uy, xNet=xo+ux*sNet;
+      if(Math.abs(xNet)>C.half-SHUTTLE.skirtR) continue;   // between the posts
+      let i=1; while(path[i][1]<sNet) i++;
+      const zNet=lerp(path[i-1][2], path[i][2], (sNet-path[i-1][1])/(path[i][1]-path[i-1][1]));
+      const descent=Math.atan2(-end[4],end[3]);
+      if(zNet<netHeight(xNet)+NET_CLEAR || descent<MIN_DESCENT) continue;
+      return { seat:seatId, shot, m, isIn:m<=0, xL, yL, xo, yo, zo, v, angle, ux, uy, path, T:end[0], t0:-end[0], xNet, zNet, descent,
+               landSpeed:Math.hypot(end[3],end[4]), tries };
+    }
+    throw new Error(`badminton: no playable ${shot} for the ${seatId} chair`);
+  }
+  // Resting on its side: the cork and the skirt's rim both on the floor. The axis then rises this much towards the rim.
+  const REST = (()=>{ let a=0,b=1; for(let i=0;i<50;i++){ const e=(a+b)/2; SHUTTLE.corkR+BACK*Math.sin(e)<SHUTTLE.skirtR*Math.cos(e) ? a=e : b=e; } return (a+b)/2; })();
+  // The shuttle t seconds after landing (negative in flight): the cork's centre, and the unit vector from skirt to cork.
+  // The cork stays where it landed, with the skirt tilted back along the incoming path, then tips over onto its side.
+  function at(b, t){
+    if(t<0){
+      const [s,z,u,w]=along(b.path, Math.max(0,t-b.t0)), q=Math.hypot(u,w);
+      return { x:b.xo+b.ux*s, y:b.yo+b.uy*s, z, dir:[b.ux*u/q, b.uy*u/q, w/q] };
+    }
+    const k=Math.min(1,t/TIP), e=lerp(b.descent, REST, k*k);
+    return { x:b.xL, y:b.yL, z:SHUTTLE.corkR, dir:[b.ux*Math.cos(e), b.uy*Math.cos(e), -Math.sin(e)] };
+  }
+
+  // ---------- Camera: the judge's eyes follow the shuttle in, then hold still on the line ----------
+  // A clear peaks far above a view tight enough to judge millimetres. Near the landing spot the view is exactly the
+  // fixed one along the line; further away it turns just enough to keep the shuttle in frame, and widens. It depends only
+  // on where the shuttle is, so it is the same at any refresh rate and in the replay.
+  const F = 1400;
+  function follow(d, room, hold, edge){   // where in the frame something d radians from the landing spot is shown
+    const a=hold*room, b=edge*room, e=Math.abs(d); return e<=a ? d : Math.sign(d)*(a+(b-a)*(1-Math.exp(-(e-a)/(b-a))));
+  }
+  function look(seat, land, p){
+    cam.x=seat.cam[0]; cam.y=seat.cam[1]; cam.z=JUDGE.eye; cam.flip=false;
+    const away=q=>Math.hypot(q.x-cam.x,q.y-cam.y), bearing=q=>Math.atan2(q.x-cam.x,q.y-cam.y), down=q=>Math.atan2(cam.z-(q.z||0),away(q));
+    const base=Math.atan2(cam.z,(away(land)+JUDGE.aim)*(H>W?0.85:1)), hx=Math.atan(W/2/F), hy=Math.atan(H/2/F);
+    let yaw=0, up=0;
+    if(p){
+      let d=bearing(p)-bearing(land); d=Math.atan2(Math.sin(d),Math.cos(d)); const u=down(land)-down(p);
+      const aside=bearing(land)-seat.yaw, side=hx-Math.sign(d)*aside;   // room to the edge on the shuttle's side
+      yaw=d-follow(d,side,0.55,0.8); up=u-follow(u,hy+down(land)-base,0.45,0.62);   // stays below the HUD
+    }
+    cam.yaw=seat.yaw+yaw; cam.pitch=base-up; FPX=F*(0.5+0.5*Math.exp(-(yaw*yaw+up*up)*4));
+  }
+
+  // ---------- Drawing ----------
+  const COL = { mat:'#2F7F5F', line:'#FFFFFF', floor:'#CDBB97', wall:'#D5DDDE', side:'#CBD5D7', ceiling:'#E4E9E8', ink:'#33424D' };
+  // A filled polygon, cut off at a plane just in front of the eye: when the view turns, parts of the hall are behind it
+  function face(pts, fill){
+    const NEAR=0.1, sy=Math.sin(cam.yaw), cy=Math.cos(cam.yaw), s=Math.sin(cam.pitch), c=Math.cos(cam.pitch);
+    const V=pts.map(([x,y,z=0])=>{ const ox=x-cam.x, oy=y-cam.y, f=ox*sy+oy*cy, dz=z-cam.z; return [ox*cy-oy*sy, f*s+dz*c, f*c-dz*s]; }), out=[];
+    V.forEach((p,i)=>{ const q=V[(i+1)%V.length]; if(p[2]>=NEAR) out.push(p);
+      if((p[2]>=NEAR)!==(q[2]>=NEAR)){ const k=(NEAR-p[2])/(q[2]-p[2]); out.push([lerp(p[0],q[0],k), lerp(p[1],q[1],k), NEAR]); } });
+    if(out.length<3) return;
+    cx.beginPath(); out.forEach((p,i)=>{ const X=W/2+FPX*p[0]/p[2], Y=H/2-FPX*p[1]/p[2]; i?cx.lineTo(X,Y):cx.moveTo(X,Y); });
+    cx.closePath(); cx.fillStyle=fill; cx.fill();
+  }
+  const rect=(x1,y1,x2,y2,fill)=>face([[x1,y1],[x2,y1],[x2,y2],[x1,y2]],fill);
+  function drawHall(){
+    const X=10, Y0=-8, Y1=21, Z=12;
+    rect(-X,Y0,X,Y1,COL.floor);
+    face([[-X,Y0,Z],[X,Y0,Z],[X,Y1,Z],[-X,Y1,Z]],COL.ceiling);
+    for(const y of [Y0,Y1]) face([[-X,y,0],[X,y,0],[X,y,Z],[-X,y,Z]],COL.wall);
+    for(const x of [-X,X]) face([[x,Y0,0],[x,Y1,0],[x,Y1,Z],[x,Y0,Z]],COL.side);
+    for(let x=-8;x<=8;x+=4) for(const y of [Y0+0.02,Y1-0.02]) face([[x-0.03,y,0],[x+0.03,y,0],[x+0.03,y,Z],[x-0.03,y,Z]],'#BCC7CA');   // wall panels
+    for(let y=-4;y<=18;y+=4) for(const x of [-X+0.02,X-0.02]) face([[x,y-0.03,0],[x,y+0.03,0],[x,y+0.03,Z],[x,y-0.03,Z]],'#B4C0C3');
+    for(const x of [-6,0,6]) for(let y=-4;y<20;y+=6) face([[x-0.25,y,Z-0.05],[x+0.25,y,Z-0.05],[x+0.25,y+3,Z-0.05],[x-0.25,y+3,Z-0.05]],'#FFFFFF');   // lights
+    rect(-5.2,-2.4,5.2,C.length+2.4,COL.mat);
+    const w=C.line, L=C.length, h=C.half, sh=C.singlesHalf;
+    for(const s of [-1,1]) for(const x of [h,sh]) rect(s*x,0,s*(x-w),L,COL.line);                  // sidelines
+    const ends=d=>[[d,d+w],[L-d-w,L-d]];                                                           // both ends, d in from the back
+    for(const [a,b] of [...ends(0),...ends(C.longService),...ends(C.net-C.shortService-w)]) rect(-h,a,h,b,COL.line);
+    for(const [a,b] of [[0,C.net-C.shortService],[C.net+C.shortService,L]]) rect(-w/2,a,w/2,b,COL.line);   // centre lines
+  }
+  function drawNet(){
+    const y=C.net, h=C.half, t=0.075, P=C.netPost, M=C.netCentre, b=M-C.netDepth;
+    face([[-h,y,b],[h,y,b],[h,y,P],[0,y,M],[-h,y,P]],'rgba(45,52,58,.28)');
+    for(const s of [-1,1]){
+      face([[0,y,M-t],[s*h,y,P-t],[s*h,y,P],[0,y,M]],'#FFFFFF');                                   // tape
+      face([[s*h-0.02,y,0],[s*h+0.02,y,0],[s*h+0.02,y,P],[s*h-0.02,y,P]],COL.ink);                 // posts, on the doubles sidelines
+    }
+  }
+  function ring(c, e1, e2, r, n=16){ return Array.from({length:n},(_,i)=>{ const a=i/n*2*Math.PI, k=r*Math.cos(a), l=r*Math.sin(a);
+    return proj(c[0]+k*e1[0]+l*e2[0], c[1]+k*e1[1]+l*e2[1], c[2]+k*e1[2]+l*e2[2]); }); }
+  const trace=pts=>{ cx.beginPath(); pts.forEach((q,i)=>i?cx.lineTo(q.sx,q.sy):cx.moveTo(q.sx,q.sy)); cx.closePath(); };
+  function drawShadow(p){
+    const back=[-p.dir[0]*BACK/2,-p.dir[1]*BACK/2], flat=Math.hypot(p.dir[0],p.dir[1])||1e-9, e=[p.dir[0]/flat,p.dir[1]/flat,0];
+    if(proj(p.x,p.y,0).d<0.3) return;
+    trace(ring([p.x+back[0],p.y+back[1],0], e.map(v=>v*(0.5+flat*0.8)), [-e[1],e[0],0], SHUTTLE.skirtR)); cx.fillStyle='rgba(10,30,22,.28)'; cx.fill();
+  }
+  // Cork first along the direction of travel, white skirt behind it. Far away it is drawn no smaller than a few pixels;
+  // at any landing spot it is at its true size.
+  function drawShuttle(p){
+    const q=proj(p.x,p.y,p.z); if(q.d<0.3) return;
+    const k=Math.max(1, 3.4/(FPX*SHUTTLE.skirtR/q.d)), d=p.dir, flat=Math.hypot(d[0],d[1]);
+    const e1=flat>1e-6 ? [-d[1]/flat,d[0]/flat,0] : [1,0,0], e2=[d[1]*e1[2]-d[2]*e1[1], d[2]*e1[0]-d[0]*e1[2], d[0]*e1[1]-d[1]*e1[0]];
+    const back=s=>[p.x-d[0]*s*k, p.y-d[1]*s*k, p.z-d[2]*s*k];
+    const neck=ring(back(0.008),e1,e2,0.010*k), rim=ring(back(BACK),e1,e2,SHUTTLE.skirtR*k), corkR=FPX*SHUTTLE.corkR*k/q.d, n=neck.length;
+    const cork=()=>{ cx.beginPath(); cx.arc(q.sx,q.sy,corkR,0,7); cx.fillStyle='#EBD9B0'; cx.fill(); cx.lineWidth=Math.max(0.5,corkR*0.12); cx.strokeStyle='rgba(60,45,20,.7)'; cx.stroke(); };
+    const skirt=()=>{
+      const edge=Math.max(0.5,corkR*0.09); cx.lineJoin='round'; cx.strokeStyle='rgba(40,55,68,.75)'; cx.lineWidth=edge*2;
+      const quads=neck.map((_,i)=>[neck[i],rim[i],rim[(i+1)%n],neck[(i+1)%n]]);
+      for(const f of quads){ trace(f); cx.stroke(); }                                             // outline, so white shows on light walls
+      trace(rim); cx.stroke();
+      const open=()=>{ trace(rim); cx.fillStyle='#E3E9EC'; cx.fill(); }, facing=proj(...back(BACK)).d<q.d;
+      if(!facing) open();                                                                         // the open end, behind the feathers
+      cx.fillStyle='#FFFFFF'; for(const f of quads){ trace(f); cx.fill(); }
+      if(facing) open();                                                                          // or in front: looking into it
+      if(corkR>3){ cx.strokeStyle='rgba(90,108,120,.5)'; cx.lineWidth=edge*0.8; for(let i=0;i<n;i++){ cx.beginPath(); cx.moveTo(neck[i].sx,neck[i].sy); cx.lineTo(rim[i].sx,rim[i].sy); cx.stroke(); } }
+    };
+    if(proj(...back(BACK)).d<q.d){ cork(); skirt(); } else { skirt(); cork(); }                    // whichever is nearer goes on top
+  }
+  function drawFlight(b, t){
+    const p=at(b,t), from=Math.max(b.t0,t-0.035);
+    drawShadow(p);
+    if(t<0 && t-from>0.004){   // a short streak, so a smash can be followed
+      const a=at(b,from), q=proj(a.x,a.y,a.z), r=proj(p.x,p.y,p.z);
+      if(q.d>0.3 && r.d>0.3){ cx.strokeStyle='rgba(51,66,77,.22)'; cx.lineCap='round'; cx.lineWidth=Math.max(2,FPX*0.04/r.d); cx.beginPath(); cx.moveTo(q.sx,q.sy); cx.lineTo(r.sx,r.sy); cx.stroke(); }
+    }
+    drawShuttle(p);
+  }
+  // Before the hit there is no player to watch yet: a ring closes on the contact point and meets it at the hit
+  function drawCue(b, t){
+    const q=proj(b.xo,b.yo,b.zo), k=clamp((b.t0-t)/LEAD,0,1);
+    cx.strokeStyle='#1F3A5F'; cx.lineWidth=2.5; cx.beginPath(); cx.arc(q.sx,q.sy,5+26*k,0,7); cx.stroke();
+    cx.fillStyle='#1F3A5F'; cx.beginPath(); cx.arc(q.sx,q.sy,3,0,7); cx.fill();
+  }
+  function draw(now){
+    const b=ball, seat=SEATS[seatId];
+    cx.setTransform(dpr,0,0,dpr,0,0);
+    if(b) look(seat, {x:b.xL,y:b.yL}, at(b,b.t)); else look(seat, seat.axis==='x' ? {x:seat.line,y:1.5} : {x:1.5,y:0});
+    drawHall();
+    const p=b && at(b,b.t), shown=()=>{ if(!b) return; b.t<b.t0 ? drawCue(b,b.t) : drawFlight(b,b.t); };
+    if(p && p.y>C.net){ shown(); drawNet(); } else { drawNet(); shown(); }
+    const f=label(10,0.03), rail=Math.round(f*1.6), base=H-rail*0.31;
+    drawHands(now, H-rail);
+    cx.fillStyle='#16221B'; cx.fillRect(0,H-rail,W,rail);
+    cx.font=`800 ${f}px "Barlow Condensed", sans-serif`; cx.fillStyle='#D6E23A'; cx.textAlign='left'; cx.fillText(`LINE JUDGE · ${seat.name.toUpperCase()}`,10,base);
+    cx.fillStyle='#F4F6F1'; cx.textAlign='right'; cx.fillText(`PRACTICE · SHUTTLE ${S.call}`,W-10,base);
+    if(replay){
+      const g=label(12,0.034), w=g*9.3, h=g*1.85, x=land?(W-w)/2:10;
+      cx.fillStyle='rgba(22,34,27,.72)'; cx.fillRect(x,10,w,h); cx.font=`800 ${g}px "Barlow Condensed", sans-serif`;
+      cx.fillStyle='#D6E23A'; cx.textAlign='center'; cx.fillText('REPLAY · ¼ SPEED',x+w/2,10+h*0.68);
+    }
+  }
+
+  // ---------- Play ----------
+  // `ball` is the shuttle in play and `replay` the running replay, the same two variables tennis uses, so the judge's
+  // hands stay clear of the landing spot and a tap or Space skips the replay.
+  const REPLAY = { span:0.5, speed:0.25, hold:0.6 };
+  let seatId='boundary', choice='mixed', tally=null;
+  function frame(ts){
+    raf=requestAnimationFrame(frame);
+    if(ball){
+      if(replay){
+        replay.wall??=ts; ball.t=replay.from+(ts-replay.wall)/1000*REPLAY.speed;
+        if(ball.t>=0) toast('');
+        if(ball.t>=TIP+REPLAY.hold*REPLAY.speed){ finishReplay(); }
+      }else ball.t=(ts-tStart)/1000+ball.t0;
+      if(S.phase==='flight' && ball.t>=0){ S.phase='window'; callT=ts; if(!pockVoice) pock(); pockVoice=null; setButtons(true); panel(); }   // first contact
+    }
+    draw(ts/1000);
+  }
+  function serve(){
+    S.call++; resolved=false; judgeSig=null; toast(''); hideOverlay(); setButtons(false); $('practicePanel').hidden=true;   // nothing over the flight
+    ball=make(seatId, choice==='mixed' ? TYPES[Math.floor(Math.random()*TYPES.length)] : choice);
+    tStart=performance.now()+LEAD*1000; ball.t=ball.t0-LEAD; S.phase='flight';
+    schedulePock(tStart-ball.t0*1000);
+    $('tProg').textContent=`${SEATS[seatId].match} · ${choice==='mixed'?'Mixed shots':SHOTS[choice].name}`; hud();
+  }
+  function call(c){
+    if(S.phase!=='window' || resolved) return;
+    resolved=true; S.phase='review'; setButtons(false);
+    const b=ball, elapsed=(performance.now()-callT)/1000, right=(c==='in')===b.isIn;
+    judgeSig={ call:c, right, at:performance.now() };
+    tally[b.shot].n++; if(right) tally[b.shot].ok++; panel(); hud();
+    toast(CALL[c].toLowerCase(), right?'Correct':'Overruled');
+    eagleTimer=setTimeout(()=>{ replay={ from:Math.max(b.t0,-REPLAY.span), wall:null, raf:0, done:()=>review(right,c,elapsed) }; }, 600);
+  }
+  const millimetres = b => Math.round(Math.abs(b.m)*1000);
+  const shotChips = () => `<div class="levels" role="radiogroup" aria-label="Shot type">${['mixed',...TYPES].map(k=>`<button type="button" data-shot="${k}" aria-pressed="${k===choice}">${k==='mixed'?'Mixed':SHOTS[k].name}</button>`).join('')}</div>`;
+  function wireChips(){
+    const all=[...document.querySelectorAll('.levels [data-shot]')];
+    for(const x of all) x.onclick=()=>{ choice=x.dataset.shot; for(const y of all) y.setAttribute('aria-pressed', String(y===x)); };
+  }
+  function review(right, c, elapsed){
+    const b=ball, word=b.isIn?CALL.in:CALL.out;
+    card(`
+      <span class="tag ${right?'good':'bad'}">${right?'Good call':'Overruled'}</span>
+      <div class="eagle">
+        <canvas id="eagle" width="340" height="340" aria-label="Top-down close-up of the cork's contact patch and the line"></canvas>
+        <div>
+          <div class="seat">${cap(SEATS[b.seat].name)}</div>
+          <div class="verdict" style="color:${b.isIn?'var(--good)':'var(--bad)'}">${word}</div>
+          <div class="mm">by ${millimetres(b)} mm</div>
+          <div class="yours">Your call: <b>${CALL[c].toUpperCase()}</b> in ${elapsed.toFixed(2)} s<br>${SHOTS[b.shot].name} · hit at ${Math.round(b.v*3.6)} km/h</div>
+        </div>
+      </div>
+      ${shotChips()}
+      <div class="row"><button class="btn" id="nx">Next shuttle</button><span class="hint kbd">Space</span></div>
+    `);
+    closeUp($('eagle')); wireChips(); $('nx').focus(); $('nx').onclick=()=>{ if(S.phase==='review') serve(); };
+  }
+  // From above, the judge's way up: the line, the 20 mm patch, the gap between its edge and the line's outer edge, and the
+  // skirt's outline at contact, dashed because it never counts. The scale adapts so the line is always in the picture.
+  function closeUp(c){
+    const g=c.getContext('2d'), b=ball, seat=SEATS[b.seat], SZ=340, sc=Math.min(1900, 128/(Math.abs(b.m)+2*SHUTTLE.patchR)), side=seat.axis==='x';
+    const X=x=>SZ/2+(x-b.xL)*sc, Y=y=>SZ/2-(y-b.yL)*sc, o=seat.line, r=SHUTTLE.patchR;
+    g.fillStyle=COL.mat; g.fillRect(0,0,SZ,SZ);
+    g.fillStyle='rgba(0,0,0,.14)'; side ? g.fillRect(X(o),0,SZ,SZ) : g.fillRect(0,Y(o),SZ,SZ);      // out
+    g.fillStyle=COL.line; side ? g.fillRect(X(o-C.line),0,C.line*sc,SZ) : g.fillRect(0,Y(o+C.line),SZ,C.line*sc);
+    const across=Math.atan2(-b.uy,b.ux), sx=X(b.xL-b.ux*Math.cos(b.descent)*BACK), sy=Y(b.yL-b.uy*Math.cos(b.descent)*BACK);
+    g.setLineDash([5,5]); g.lineWidth=1.5; g.strokeStyle='rgba(22,34,27,.55)';
+    g.beginPath(); g.ellipse(sx,sy,SHUTTLE.skirtR*Math.sin(b.descent)*sc,SHUTTLE.skirtR*sc,across,0,7); g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.arc(SZ/2,SZ/2,r*sc,0,7); g.fillStyle='#E9B949'; g.fill(); g.lineWidth=2.5; g.strokeStyle='#16221B'; g.stroke();
+    // the gap
+    const from=side?X(b.xL-r):Y(b.yL+r), to=side?X(o):Y(o), at=SZ/2+Math.max(26,r*sc+14), L=(a,b)=>side?g.lineTo(a,b):g.lineTo(b,a), M=(a,b)=>side?g.moveTo(a,b):g.moveTo(b,a);
+    g.strokeStyle='#16221B'; g.lineWidth=2; g.beginPath(); M(from,at); L(to,at); for(const e of [from,to]){ M(e,SZ/2); L(e,at+8); } g.stroke();
+    const bar=0.02*sc; g.fillStyle='rgba(255,255,255,.92)'; g.fillRect(8,SZ-34,Math.max(bar,44)+16,26); g.fillStyle='#16221B'; g.fillRect(16,SZ-14,bar,3);
+    g.font='600 12px Barlow, sans-serif'; g.textAlign='left'; g.fillText('20 mm',16,SZ-19);
+    g.fillStyle='#FFFFFF'; g.shadowColor='rgba(0,0,0,.7)'; g.shadowBlur=3; g.fillText('IN',8,18); g.textAlign='right'; side ? g.fillText('OUT',SZ-8,18) : g.fillText('OUT',SZ-8,SZ-10); g.shadowBlur=0;
+  }
+  function panel(){
+    const el=$('practicePanel'); el.hidden=false;
+    el.innerHTML=`<span style="white-space:normal;text-align:center;max-width:calc(100% - 16px)" title="Accuracy this session by shot type">${TYPES.map(k=>{ const t=tally[k];
+      return `<span style="all:unset;white-space:nowrap">${SHOTS[k].name} <b>${t.n?Math.round(100*t.ok/t.n)+'%':'–'}</b>${t.n?` (${t.ok}/${t.n})`:''}</span>`; }).join(' · ')}</span>`;
+  }
+  function diagram(){   // the court from above, the near end at the bottom, with the judged line and the chair marked
+    const k=7.6, P=(x,y)=>[42+x*k, 122-y*k].map(v=>+v.toFixed(1)), seat=SEATS[seatId], h=C.half, sh=C.singlesHalf, L=C.length;
+    const ln=(a,b)=>{ const [x1,y1]=P(...a), [x2,y2]=P(...b); return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`; }, [c1,c2]=P(...seat.cam);
+    const across=[0,C.longService,C.net-C.shortService,C.net+C.shortService,L-C.longService,L];
+    return `<svg class="seatmap" viewBox="0 0 100 160" width="100" height="160" role="img" aria-label="Court diagram, judging the ${seat.name}">
+      <g stroke="var(--muted)" stroke-width="1">${[-h,-sh,sh,h].map(x=>ln([x,0],[x,L])).join('')}${across.map(y=>ln([-h,y],[h,y])).join('')}${ln([0,0],[0,across[2]])}${ln([0,across[3]],[0,L])}</g>
+      <g stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="2 2">${ln([-h-0.4,C.net],[h+0.4,C.net])}</g>
+      <g stroke="var(--navy)" stroke-width="3" stroke-linecap="round">${seat.axis==='x'?ln([h,0],[h,L]):ln([-h,0],[h,0])}</g>
+      <circle cx="${c1}" cy="${c2}" r="7" fill="var(--ball)" opacity=".6"/><circle cx="${c1}" cy="${c2}" r="4" fill="var(--navy)"/>
+    </svg>`;
+  }
+  // A new session: a chair at random, a fresh tally. Also what Menu goes back to.
+  function start(){
+    cancelAnimationFrame(raf); clearTimeout(eagleTimer); cancelPock(); stopReplay(); toast(''); setButtons(false);
+    const ids=Object.keys(SEATS); seatId=ids[Math.floor(Math.random()*ids.length)];
+    tally=Object.fromEntries(TYPES.map(k=>[k,{ok:0,n:0}]));
+    ball=null; judgeSig=null; Object.assign(S,{ mode:'practice', phase:'idle', call:0 });
+    $('tName').textContent='Badminton practice'; $('tSw').style.background=COL.mat; $('tProg').textContent=SEATS[seatId].match;
+    $('legal').hidden=true; $('statsBtn').hidden=true; $('timerTrack').style.visibility='hidden'; $('practicePanel').hidden=true;
+    for(const id of ['score','streak','best']) $(id).parentElement.hidden=true;   // tennis only
+    $('court').setAttribute('aria-label',`Line judge view of a badminton ${SEATS[seatId].name}`); hud();
+    card(`
+      <span class="tag">Badminton prototype</span>
+      <h2>Your line: ${SEATS[seatId].name}</h2>
+      ${diagram()}
+      ${shotChips()}
+      <div class="row"><button class="btn" id="go">Start</button></div>
+      <span class="hint">${SEATS[seatId].match} practice. No timer, nothing saved.</span>
+    `, { attract:true });
+    $('homeWrap').hidden=true; wireChips(); $('go').onclick=()=>{ $('homeWrap').hidden=false; serve(); };
+    raf=requestAnimationFrame(frame);
+  }
+  const rules = `<div class="rules">
+    <b>1</b><span>Follow the shuttle and call <b>${CALL.in}</b> or <b>${CALL.out}</b> once it touches the floor.</span>
+    <b>2</b><span>Only the cork's first contact counts. If any part of it touches the line, it's in.</span>
+    <b>3</b><span>The skirt never counts, even when the shuttle tips over onto the line.</span>
+  </div>`;
+  return { start, call, rules, make, at, look, frame, serve, SEATS, SHOTS, get tally(){ return tally; }, set seat(id){ seatId=id; }, set choice(c){ choice=c; } };
+})();
+
 // ---------- Boot ----------
 function sportText(){ // the call buttons' words, from SPORT
   for(const [id,word] of [['btnIn',CALL.in],['btnOut',CALL.out]]){ const t=$(id).firstChild; if(t) t.nodeValue=word; }
@@ -1759,6 +2112,7 @@ function sportText(){ // the call buttons' words, from SPORT
 // Into play: on a game portal, and for anyone who has never made a call, straight to the first tournament's card (its
 // Play is the one click); returning players on the site get the menu.
 function start(){
+  if(badminton){ sportText(); badminton.start(); return; }
   booted=true; loadSheet(); sportText(); if(PORTAL) $('legal').hidden=true; hud(); setPitch(6); newBall(); ball.vis=false; drawScene(0);
   PORTAL || ST.calls===0 ? careerStart() : menu();
 }
