@@ -1094,7 +1094,8 @@ function practiceCard(){
 }
 function practiceStart(){
   const views=SEAT_CHOICES[practiceSeat];
-  S.mode='practice'; S.seat=views[Math.floor(Math.random()*views.length)];   // either end, at random S.match='singles'; S.cond='day'; S.tier=DAILY_LEVELS[practiceLevel].tier;
+  S.mode='practice'; S.seat=views[Math.floor(Math.random()*views.length)];   // either end, at random
+  S.match='singles'; S.cond='day'; S.tier=DAILY_LEVELS[practiceLevel].tier;
   S.call=0; S.score=0; S.streak=0; S.over=0; R=Math.random;
   PR=Object.fromEntries(PRACTICE_BANDS.map(x=>[x.key,{ ok:0, n:0 }]));
   $('tName').textContent=`Practice · ${DAILY_LEVELS[practiceLevel].name}`; $('tSw').style.background=TIERS[S.tier].court;
