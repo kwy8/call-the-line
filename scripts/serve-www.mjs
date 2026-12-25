@@ -21,9 +21,9 @@ export async function serveWww(transform = html => html) {
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
 }
 
-// The game keeps its state inside one IIFE; like scripts/check.mjs, expose S and the current ball just before it closes.
+// The game keeps its state inside one IIFE; like scripts/check.mjs, expose S, the tiers and the current ball just before it closes.
 const END = /\}\)\(\);(\s*<\/script>(?![\s\S]*<\/script>))/;   // the close of the game IIFE, the last script on the page
 export function withStateHook(html) {
   if (!END.test(html)) throw new Error('www/index.html: game script no longer ends with "})();"');
-  return html.replace(END, 'window.__ctl={ S, get ball(){ return ball; } };\n})();$1');
+  return html.replace(END, 'window.__ctl={ S, TIERS, shade, get ball(){ return ball; } };\n})();$1');
 }

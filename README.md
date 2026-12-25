@@ -13,9 +13,8 @@ src/game.html        the game (page body only; also what gets published as a Cla
 src/brand/           final brand files: icon.svg (favicon), logo.svg (header lockup), wordmark.svg,
                      og.png/og.svg (link preview), PNG app icons, Anton font licence
 scripts/build.mjs    wraps it into a complete document, adds icon and Open Graph tags, copies both SVGs
-www/index.html       built output, deployed to GitHub Pages and packaged by Capacitor
+www/index.html       built output, deployed to calltheline.site and packaged by Capacitor
 capacitor.config.json
-.github/workflows/pages.yml
 ```
 
 ## Run locally
@@ -35,7 +34,7 @@ npm run check:layout # just the layout check (needs: npx playwright install chro
 
 `scripts/check.mjs` loads the script from `src/game.html` in Node with a stubbed page and canvas and a seeded `Math.random`, then generates 300 balls for every seat view, tournament, match type and condition with the game's own `newBall()`. The game has four seats (left and right sideline, baseline, service line); the baseline and service-line seats each take one of two views (either end), so the geometry is checked on all six views. It fails if in/out doesn't match the sign of the margin, if the bounce mark traced against the judged line disagrees with the call or the reported margin, if a landing spot or the judged line is off screen, or if the daily challenge gives different balls or a different seat for the same date. It also checks seat assignment, the ghost replay and practice mode, and compares the 2026-10-01 daily (level, seat, match type, condition, first 5 balls) with a frozen fixture, so any change to daily generation fails until the fixture is deliberately regenerated. Run it after changing seats, cameras, `TIERS` or the ball code. It needs the game script to stay one `(function(){ ... })();` block, since that is where it hooks in.
 
-`scripts/check-layout.mjs` builds `www/`, opens it in headless Chromium at 800×450, 1280×720 and 1920×1080 (the CrazyGames iframe sizes, DPR 1) and plays through the screens a player meets: the first visit's tournament card, a ball in play, the review, promotion, game over, Rules, Stats, the menu, the practice card and the daily intro. On each it fails if the page scrolls, the card scrolls, or a visible element lies outside the viewport.
+`scripts/check-layout.mjs` builds `www/`, opens it in headless Chromium at 390×844 (a phone in portrait) and 800×450, 1280×720 and 1920×1080 (the CrazyGames iframe sizes), all at DPR 1, and plays through the screens a player meets: the first visit's tournament card, a ball in play, the review, every promotion up to champion, game over, Rules, Stats, the menu, practice, and the daily at each level from intro to results. On each it fails if the page scrolls, the card scrolls, a visible element lies outside the viewport, or the tournament pill doesn't name the court painted behind it.
 
 `scripts/check-worker.mjs` runs the leaderboard Worker's request handler against an in-memory KV: one score per player per day, the validation rules, name cleaning, ordering and rank, the rate limit and CORS. `scripts/check.mjs` also plays the game's own scoring to confirm the Worker's score bounds match it.
 
@@ -71,7 +70,7 @@ KV usage: the only write is one per accepted score (a repeat submission writes n
 
 ## Deploy the web version
 
-Push to `main`. The workflow builds `www/` and deploys it to GitHub Pages at https://kwy8.github.io/call-the-line/. First time only: in the repo settings, under Pages, set the source to "GitHub Actions".
+Push to `main`. Cloudflare (Workers Builds, connected to this repository in the Cloudflare dashboard) builds `www/` and serves it at https://calltheline.site.
 
 ## iOS and Android
 

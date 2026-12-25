@@ -1,14 +1,16 @@
-// Layout check for the CrazyGames iframe sizes, in headless Chromium (Playwright): builds www/, then at 800x450,
-// 1280x720 and 1920x1080 (DPR 1) plays through the screens a player meets and, on each, asserts that the page doesn't
-// scroll, the card on screen fits without scrolling, and no visible element sits outside the viewport.
+// Layout check in headless Chromium (Playwright): builds www/, then at 390x844 (a phone in portrait) and the CrazyGames
+// iframe sizes 800x450, 1280x720 and 1920x1080 (DPR 1) plays through the screens a player meets and, on each, asserts
+// that the page doesn't scroll, the card on screen fits without scrolling, no visible element sits outside the
+// viewport, and the tournament pill names the court that is really painted behind it.
 //   npm run check:layout   (also part of npm run check; needs npx playwright install chromium)
 // Screens: the first visit's tournament card, a ball in play (with the coaching overlay), the review card, promotion,
-// the next tournament's card, game over, Rules, Stats, the menu, the practice card and the daily intro.
+// the next tournament's card, game over, Rules, Stats, the menu, the practice card, practice, every later tournament up
+// to champion, and the daily at each level: intro, leaderboard, name card, review and results.
 import { execSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { serveWww, withStateHook } from './serve-www.mjs';
 
-const SIZES = [[800, 450], [1280, 720], [1920, 1080]];
+const SIZES = [[390, 844], [800, 450], [1280, 720], [1920, 1080]];
 execSync('node scripts/build.mjs', { stdio: 'ignore' });
 const server = await serveWww(withStateHook);
 const browser = await chromium.launch();
@@ -31,15 +33,42 @@ const problems = page => page.evaluate(() => {
   return bad.slice(0, 6);
 });
 
+// Remember the ground colour last painted on the court canvas. Each tier has its own (TIERS[].out, darkened at night),
+// so it tells which tournament's court is on screen without trusting the state the pill is written from.
+const watchPaint = () => {
+  const d = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'fillStyle');
+  Object.defineProperty(CanvasRenderingContext2D.prototype, 'fillStyle', { ...d, set(v) {
+    if (this.canvas.id === 'court' && window.__ctl) {
+      const { TIERS, shade } = window.__ctl, i = TIERS.findIndex(T => v === T.out || v === shade(T.out, 0.55));
+      if (i >= 0) window.__painted = i;
+    }
+    d.set.call(this, v);
+  } });
+};
+// Where the pill disagrees with the painted court: surface, swatch colour, or the tournament's name
+const pillProblems = page => page.evaluate(() => {
+  const T = window.__ctl.TIERS[window.__painted], $ = id => document.getElementById(id), bad = [];
+  if (!T) return ['pill: no court painted'];
+  const name = $('tName').textContent, prog = $('tProg').textContent, probe = document.createElement('i');
+  probe.style.background = T.court;
+  if (prog.split(' · ')[0] !== T.surf || $('tSw').style.background !== probe.style.background || !(name === T.name || /^(Daily #\d+|Practice · \w+)$/.test(name)))
+    bad.push(`pill says "${name} · ${prog}" over the ${T.name} court (${T.surf})`);
+  return bad;
+});
+
+// One date per daily level: Club (clay), National (blue hard), Pro (grass)
+const DAILIES = ['2026-12-30', '2026-12-25', '2026-12-26'], levels = new Set();
+
 for (const [w, h] of SIZES) {
   const context = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
   const page = await context.newPage();
+  await page.addInitScript(watchPaint);
   await page.route(/^https?:\/\/(?!127\.0\.0\.1|fonts\.)/, r => r.abort());   // no leaderboard calls; fonts allowed
   const shown = sel => page.locator(sel).first().isVisible();
   const expect = async (name, sel) => {
     await page.locator(sel).first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => failures.push(`${w}x${h} ${name}: ${sel} never appeared`));
     await page.waitForTimeout(150); screens++;
-    for (const p of await problems(page)) failures.push(`${w}x${h} ${name}: ${p}`);
+    for (const p of [...await problems(page), ...await pillProblems(page)]) failures.push(`${w}x${h} ${name}: ${p}`);
   };
   // one ball: wait for the call window, call it right or wrong, then wait for the review card (after any replay)
   const call = async right => {
@@ -69,14 +98,39 @@ for (const [w, h] of SIZES) {
   await page.locator('#home').click(); if (!(await shown('#practice'))) await page.locator('#home').click();
   await expect('menu', '#practice');
   await page.locator('#practice').click(); await expect('practice card', '#back'); await page.locator('#back').click();
-  await page.locator('#daily').click(); await expect('daily intro', '#go');
+  await page.locator('#practice').click(); await page.locator('[data-level="2"]').click(); await page.locator('#go').click();
+  await call(true); await expect('practice review', '#nx');
+  await page.locator('#home').click(); await expect('menu after practice', '#practice');
+  // the whole ladder: one ball per tournament, moved on to its last call
+  const lastCall = n => page.evaluate(n => { window.__ctl.S.call = n; }, n);
+  const tiers = await page.evaluate(() => window.__ctl.TIERS.map(T => ({ name: T.name, calls: T.calls })));
+  await page.locator('#go').click();
+  for (const [i, T] of tiers.entries()) {
+    await expect(`${T.name} card`, '#go'); await page.locator('#go').click();
+    await lastCall(T.calls); await call(true); await page.locator('#nx').click();
+    if (i < tiers.length - 1) { await expect(`promotion from ${T.name}`, '#go'); await page.locator('#go').click(); }
+  }
+  await expect('champion', '#again');
+  await page.locator('#home').click(); await expect('menu after champion', '#practice');
+  for (const date of DAILIES) {
+    await page.evaluate(() => { localStorage.removeItem('ctl.daily'); localStorage.removeItem('ctl.player'); });
+    await page.clock.setFixedTime(new Date(`${date}T12:00:00`));
+    await page.locator('#daily').click(); await expect(`daily intro ${date}`, '#go');
+    levels.add(await page.evaluate(() => window.__ctl.S.tier));
+    await page.locator('#lb').click(); await expect(`leaderboard ${date}`, '#board'); await page.locator('#go').click();
+    await page.locator('#go').click(); await expect(`name card ${date}`, '#skip'); await page.locator('#skip').click();
+    await lastCall(20); await call(true); await expect(`daily review ${date}`, '#nx');
+    await page.locator('#nx').click(); await expect(`daily results ${date}`, '#back');
+    await page.locator('#back').click(); await expect(`menu after daily ${date}`, '#practice');
+  }
   await context.close();
 }
 await browser.close(); server.close();
+if (levels.size !== 3) failures.push(`the daily dates cover ${levels.size} of 3 levels: pick others`);
 
 if (failures.length) {
   console.error(`layout check failed: ${failures.length} problem(s)`);
   for (const f of failures) console.error('  ' + f);
   process.exit(1);
 }
-console.log(`layout check passed: ${screens} screens at ${SIZES.map(s => s.join('x')).join(', ')}; no page scroll, no card scroll, nothing outside the viewport`);
+console.log(`layout check passed: ${screens} screens at ${SIZES.map(s => s.join('x')).join(', ')}; no page scroll, no card scroll, nothing outside the viewport, the pill matches the painted court`);

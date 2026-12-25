@@ -10,6 +10,7 @@ A tennis line-judge reflex game: you sit at the end of the line at eye height, t
 - Build: `npm run build` (writes `www/`)
 - Check: `npm run check` (game, Worker, then layout; the layout check needs `npx playwright install chromium` once)
 - CrazyGames zip: `npm run build:crazygames` (writes `dist/call-the-line-crazygames.zip`)
+- Site deploy: push to `main`; Cloudflare Workers Builds serves it at https://calltheline.site
 - Worker deploy: `cd worker && npx wrangler deploy` (needs `npx wrangler login` first)
 
 ## Layout
@@ -20,11 +21,10 @@ A tennis line-judge reflex game: you sit at the end of the line at eye height, t
 - `scripts/build.mjs`: wraps `src/game.html` in a full document with meta tags; writes `www/`, including the web app manifest
 - `scripts/check.mjs`: ball geometry, seats, scoring and the frozen daily (`DAILY_FIXTURE`)
 - `scripts/check-worker.mjs`: the Worker against an in-memory KV
-- `scripts/check-layout.mjs`: plays through the screens in headless Chromium at 800×450, 1280×720 and 1920×1080
+- `scripts/check-layout.mjs`: plays through the screens in headless Chromium at 390×844, 800×450, 1280×720 and 1920×1080; also checks that the pill names the painted court
 - `scripts/preview-video.mjs`: records the CrazyGames preview videos (needs ffmpeg)
 - `scripts/serve-www.mjs`: local server shared by the Playwright scripts
 - `worker/src/index.js`, `worker/wrangler.toml`: the leaderboard API at api.calltheline.site and its config
-- `.github/workflows/pages.yml`: builds and deploys to GitHub Pages on every push to `main`
 - `capacitor.config.json`: iOS and Android wrapper config
 - `www/`, `dist/`, `ios/`, `android/`: generated and git-ignored; do not edit `www/` or `dist/` by hand
 - `README.md`: details on the checks, leaderboard, ads and deployment

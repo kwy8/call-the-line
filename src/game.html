@@ -150,6 +150,12 @@ footer .legal a{color:inherit;text-decoration:underline;display:inline-block;min
 /* pre-play cards over the court playing itself (attract mode): the court dimmed ~25%, the card on its own panel */
 .overlay.attract{background:rgba(10,18,14,.25)}
 .overlay.attract .card{background:rgba(255,255,255,.96);border-radius:12px;padding:16px 18px;box-shadow:0 6px 24px rgba(10,18,14,.28)}
+@media (max-width:480px){
+  /* pre-play cards fit the court without scrolling: tighter panel, smaller court diagrams */
+  .overlay.attract .card{padding:10px 12px;gap:6px}
+  .overlay.attract .seatmap{width:66px;height:106px}
+  .overlay.attract .picker{width:125px;height:200px}
+}
 .card-logo svg{display:block;height:40px;width:auto}
 .row.minor{gap:2px;color:var(--muted)} .row.minor .linkbtn{font-size:14px;padding:8px 8px;margin:-6px 0}
 .menu-legal a{color:inherit}
@@ -937,9 +943,9 @@ function drawVerdict(b){
 }
 function startPoint(){
   S.call++;
-  if(S.mode==='daily'){ S.tier=DAILY_LEVELS[S.daily.level].tier; $('tSw').style.background=TIERS[S.tier].court; }
+  if(S.mode==='daily') S.tier=DAILY_LEVELS[S.daily.level].tier;
   const T=TIERS[S.tier], practice=S.mode==='practice';
-  $('tProg').textContent = practice ? `${T.surf} · Practice · ball ${S.call}` : `${T.surf} · ${cap(S.match)} · call ${S.call} of ${S.mode==='daily'?DAILY_N:T.calls}`;
+  pill(null, practice ? `Practice · ball ${S.call}` : `${cap(S.match)} · call ${S.call} of ${S.mode==='daily'?DAILY_N:T.calls}`);
   stopAttract(); newBall(); callWindow=practice ? Infinity : T.win; resolved=false;   // practice: no timer
   CG.start();
   $('timerTrack').style.visibility = practice ? 'hidden' : '';
@@ -1095,7 +1101,7 @@ function practiceStart(){
   S.match='singles'; S.cond='day'; S.tier=DAILY_LEVELS[practiceLevel].tier;
   S.call=0; S.score=0; S.streak=0; S.over=0; R=Math.random;
   PR=Object.fromEntries(PRACTICE_BANDS.map(x=>[x.key,{ ok:0, n:0 }]));
-  $('tName').textContent=`Practice · ${DAILY_LEVELS[practiceLevel].name}`; $('tSw').style.background=TIERS[S.tier].court;
+  pill(`Practice · ${DAILY_LEVELS[practiceLevel].name}`);
   practicePanel(); startPoint();
 }
 
@@ -1365,7 +1371,7 @@ function startTournament(){
   let coached=ST.correct>0; try{ coached ||= !!localStorage.getItem('ctl.coached'); }catch(e){}
   coach = S.tier===0 && !coached;
   const T=TIERS[S.tier], seat=pickSeat(S.tier, Math.random()), match=Math.random()<0.5?'singles':'doubles', cond=pickCond(S.tier, Math.random()); S.call=0; S.over=0; S.rescuedHere=false; hud();
-  $('tName').textContent=T.name; $('tSw').style.background=T.court; $('tProg').textContent=T.surf;
+  pill(T.name);
   S.phase='idle';
   card(`
     <span class="tag">Tournament ${S.tier+1} of ${TIERS.length}</span>
@@ -1382,7 +1388,7 @@ function endTournament(){
   updateStats(st=>{ if(!S.rescuedHere){ st.tourneys++; if(S.over===0) st.perfect++; } if(S.tier>=TIERS.length-1) st.champion++; });  // a rescued tournament doesn't count as completed
   if(S.tier>=TIERS.length-1){ win(); return; }
   const bonus=(3-S.over)*250; S.score+=bonus; hud();
-  const T=TIERS[S.tier]; S.tier++; CG.happy();
+  const T=TIERS[S.tier]; S.tier++; pill(TIERS[S.tier].name); CG.happy();   // the court behind the card is already the next one
   card(`
     <span class="tag good">Promoted</span>
     <h2 class="good">${T.name}: survived</h2>
@@ -1452,7 +1458,7 @@ function dailyIntro(){
   S.phase='idle'; S.mode='daily'; hud();
   const { key, n }=dailyToday(), seat=dailySeat(key), match=dailyMatch(key);
   const lv=DAILY_LEVELS[dailyLevel(key)], T=TIERS[lv.tier], cond=dailyCond(key);
-  S.tier=lv.tier; previewSeat(seat, match, cond);
+  S.tier=lv.tier; pill(`Daily #${n}`); previewSeat(seat, match, cond);
   card(`
     <span class="tag">Daily challenge</span>
     <h2>Daily #${n}</h2>
@@ -1539,7 +1545,7 @@ function dailyStart(){
   dailySave(); updateStats(st=>{ st.dailies++; });
   const base = streakLoad() || (prev && prev.key ? { last:prev.key, n:1 } : null);
   try{ localStorage.setItem('ctl.streak', JSON.stringify(streakAfterPlaying(base, key))); }catch(e){}
-  $('tName').textContent=`Daily #${n}`; hud();
+  pill(`Daily #${n}`); hud();
   startPoint();
 }
 function dailyRecord(right, elapsed){
@@ -1689,7 +1695,7 @@ function goHome(){
   if(S.mode==='career' && S.phase!=='end') saveBest();
   S.mode='career'; S.seat='sideline-right'; S.match='singles'; S.cond='day'; S.tier=0; S.call=0; S.over=0; S.score=0; S.streak=0; S.rescued=false; R=Math.random;
   toast(''); $('quip').hidden=true; $('timer').style.width='0%'; $('timerTrack').style.visibility=''; $('practicePanel').hidden=true; setButtons(false);
-  const T=TIERS[0]; $('tName').textContent=T.name; $('tSw').style.background=T.court; $('tProg').textContent=T.surf;
+  pill(TIERS[0].name);
   newBall(); ball.vis=false;
   hud(); drawScene(performance.now()/1000); menu();
 }
@@ -1704,6 +1710,13 @@ function copyText(txt){
 function saveBest(){
   if(S.score>S.best){ S.best=S.score; S.bestTier=S.tier; try{ localStorage.setItem('ctl.best',S.best); localStorage.setItem('ctl.tier',S.tier); }catch(e){} }
   hud();
+}
+// The pill over the court: the event's name (null keeps it), then the surface and colour of the court being drawn. Call it
+// whenever S.tier changes, since drawScene() paints TIERS[S.tier].
+function pill(name, prog){
+  const T=TIERS[S.tier];
+  if(name) $('tName').textContent=name;
+  $('tSw').style.background=T.court; $('tProg').textContent = prog ? `${T.surf} · ${prog}` : T.surf;
 }
 function hud(){
   const practice=S.mode==='practice';   // practice keeps no score or streak, and counts balls without a total
@@ -1761,7 +1774,7 @@ function sportText(){ // the call buttons' words, from SPORT
 // Into play: on a game portal, and for anyone who has never made a call, straight to the first tournament's card (its
 // Play is the one click); returning players on the site get the menu.
 function start(){
-  booted=true; loadSheet(); loadHands(); sportText(); if(PORTAL) $('legal').hidden=true; hud(); setPitch(6); newBall(); ball.vis=false; drawScene(0);
+  booted=true; loadSheet(); loadHands(); sportText(); if(PORTAL) $('legal').hidden=true; pill(TIERS[0].name); hud(); setPitch(6); newBall(); ball.vis=false; drawScene(0);
   PORTAL || ST.calls===0 ? careerStart() : menu();
 }
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start();

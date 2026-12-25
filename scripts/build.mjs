@@ -1,5 +1,5 @@
 // Wraps src/game.html (the page body, also what gets published as a Claude artifact)
-// into a complete standalone document at www/index.html for GitHub Pages and Capacitor.
+// into a complete standalone document at www/index.html for the site and Capacitor.
 import { readFileSync, writeFileSync, mkdirSync, cpSync, rmSync } from 'node:fs';
 const SITE = 'https://calltheline.site/';
 const TITLE = 'Call the Line';
