@@ -17,7 +17,8 @@
 // and serve), that the render loop keeps running after a call, and the squash lasts 45 ms at any refresh rate (one frame at least),
 // that the leaderboard Worker's score bounds match the game's real scoring, that the ghost replay and practice mode
 // behave (see that section), and that the daily challenge gives identical balls, seat, match type and level for the same date, plays every ball
-// at its level's tier, and still produces the frozen DAILY_FIXTURE for 2026-10-01 below. Exits 1 on any failure.
+// at its level's tier, that the hidden format test (?test=100) is 100 balls, 25 per seat, inside the Pro margins, and saves
+// and sends nothing, and that the daily still produces the frozen DAILY_FIXTURE for 2026-10-01 below. Exits 1 on any failure.
 import { readFileSync } from 'node:fs';
 import { maxScore, minScore, BALLS } from '../worker/src/index.js';
 
@@ -52,8 +53,10 @@ function mulberry32(a) { return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t
 
 // Boot the game in a sandbox: the given local date/time, fresh localStorage, no audio, no timers, no animation frames.
 // Pass an array as `frames` to collect animation-frame callbacks instead, and run them yourself with a fake timestamp.
+// `search` is the address's query string; `timers` collects setTimeout calls as { fn, ms, id }. `io` on the result counts
+// writes to storage and network requests.
 // `view` sets the court's displayed size, and whether the page is in its landscape layout (labels scale with the court).
-function boot(date, seed = 1, frames = null, view = { width: 720, height: 480, landscape: false }) {
+function boot(date, seed = 1, frames = null, view = { width: 720, height: 480, landscape: false }, search = '', timers = null) {
   const noop = () => {};
   const ctx = new Proxy({}, { get: (_, k) => (k === 'createLinearGradient' || k === 'createRadialGradient') ? () => ({ addColorStop: noop }) : noop, set: () => true });
   const els = {};
@@ -63,15 +66,16 @@ function boot(date, seed = 1, frames = null, view = { width: 720, height: 480, l
     getContext: () => ctx, getBoundingClientRect: () => ({ width: view.width, height: view.height }), width: 0, height: 0 });
   const RealDate = Date;
   class FakeDate extends RealDate { constructor(...a) { super(...(a.length ? a : [date])); } static now() { return new RealDate(date).getTime(); } }
-  const store = {};
+  const store = {}, io = { writes: 0, sent: 0 };
   const window = { addEventListener: noop, devicePixelRatio: 1, matchMedia: q => ({ matches: view.landscape && q.includes('orientation:landscape') }) };
   const SeededMath = Object.create(Math); SeededMath.random = mulberry32(seed);
   const globals = { window, document: { getElementById: el, addEventListener: noop, createDocumentFragment: () => ({ appendChild: noop }) },
-    localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } },
-    performance: { now: () => 0 }, requestAnimationFrame: frames ? fn => frames.push(fn) : noop, cancelAnimationFrame: noop, setTimeout: noop, clearTimeout: noop, setInterval: noop, clearInterval: noop,
-    location: { hash: '', href: 'https://example.test/' }, navigator: {}, Date: FakeDate, Math: SeededMath };
+    localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { io.writes++; store[k] = String(v); }, removeItem: k => { io.writes++; delete store[k]; } },
+    performance: { now: () => 0 }, requestAnimationFrame: frames ? fn => frames.push(fn) : noop, cancelAnimationFrame: noop, setTimeout: timers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : noop, clearTimeout: noop,
+    fetch: () => { io.sent++; return Promise.reject(new Error('offline')); }, setInterval: noop, clearInterval: noop,
+    location: { hash: '', search, pathname: '/', href: 'https://example.test/' + search }, navigator: {}, Date: FakeDate, Math: SeededMath };
   new Function(...Object.keys(globals), src)(...Object.values(globals));
-  window.__ctl.els = els; window.__ctl.store = store;
+  window.__ctl.els = els; window.__ctl.store = store; window.__ctl.io = io;
   return window.__ctl;
 }
 
@@ -377,6 +381,47 @@ check(playDaily('2026-09-30T12:00:00', 1) !== playDaily('2026-10-01T12:00:00', 1
   check(S.phase === 'window', `practice must not time out (phase ${S.phase} after a minute)`);
 }
 
+// ---------- format test (?test=100) ----------
+{
+  // the spec, written out here: Pro margins 2 to 30 mm, National speeds 28 to 34 m/s
+  const PRO = [0.002, 0.03], NATIONAL = [28, 34], wrongAt = { pass: [10, 60], fail: [10, 40, 70] };
+  for (let seed = 1; seed <= 20; seed++) {
+    const timers = [], t = boot('2026-10-01T12:00:00', seed, null, undefined, '?test=100', timers), { S, els } = t, tag = `format test, seed ${seed}`;
+    const wrong = seed % 2 ? wrongAt.pass : wrongAt.fail, stats = JSON.stringify(t.ST), balls = [];
+    check(S.mode === 'test', `${tag}: ?test=100 must open the test, mode is ${S.mode}`);
+    if (S.mode !== 'test') break;
+    let cards = 0;
+    for (let step = 0; step < 300 && S.phase !== 'end'; step++) {
+      if (S.phase === 'idle') { cards++; check(els.card.innerHTML.includes('class="seatmap"'), `${tag}: no seat card before block ${cards}`); els.go.onclick(); }
+      const b = t.ball, n = balls.push({ seat: b.seat, m: b.m, isIn: b.isIn, v: -b.vy, match: b.match, cond: b.cond, tier: S.tier });
+      const bad = wrong.includes(n); S.phase = 'window'; timers.length = 0;
+      t.resolve(bad ? (n === 10 ? null : b.isIn ? 'out' : 'in') : b.isIn ? 'in' : 'out', 0.5);   // ball 10 is a missed window
+      const so = wrong.filter(w => w <= n).length, hud = els.hud.innerHTML;
+      check(hud.includes(`${n} / 100`) && hud.includes(`>${so}<`) && hud.includes(so > 2 ? 'Failed' : 'Pass: 98') && !(so > 2 && hud.includes('Pass:')), `${tag}: HUD after ball ${n} with ${so} wrong: ${hud}`);
+      check(!t.replay && timers.length === 1 && timers[0].ms === 1000, `${tag}: ball ${n} must be followed by the next after 1.0 s, without a replay`);
+      if (n === 5) { els.pause.onclick(); timers[0].fn(); check(S.call === 5 && S.phase === 'review', `${tag}: Pause must hold back the next serve`); els.pause.onclick(); check(S.call === 6 && S.phase === 'flight', `${tag}: Resume must serve it`); }
+      else timers[0].fn();
+    }
+    check(balls.length === 100 && S.phase === 'end', `${tag}: ${balls.length} balls, expected exactly 100`);
+    check(cards === 4, `${tag}: ${cards} seat cards, expected 4`);
+    const seatOf = Object.fromEntries(Object.entries(t.SEAT_CHOICES).flatMap(([c, vs]) => vs.map(v => [v, c]))), per = {};
+    balls.forEach((b, i) => { const c = seatOf[b.seat]; per[c] = (per[c] || 0) + 1; check(b.seat === balls[i - i % 25].seat, `${tag}: the seat changes inside a block, at ball ${i + 1}`); });
+    check(Object.keys(per).length === 4 && Object.values(per).every(n => n === 25), `${tag}: balls per seat ${JSON.stringify(per)}, expected 25 for each of 4`);
+    check(balls.every(b => Math.abs(b.m) >= PRO[0] && Math.abs(b.m) <= PRO[1]), `${tag}: a margin is outside the Pro band of 2 to 30 mm`);
+    check(balls.every(b => b.v >= NATIONAL[0] && b.v <= NATIONAL[1]), `${tag}: a speed is outside National's 28 to 34 m/s`);
+    check(balls.filter(b => b.isIn).length === 50, `${tag}: ${balls.filter(b => b.isIn).length} balls in, expected 50`);
+    check(balls.every(b => b.match === 'singles' && b.cond === 'day' && TIERS[b.tier].surf === 'Blue hard'), `${tag}: must be singles, day, hard court throughout`);
+    const result = els.card.innerHTML;
+    check(result.includes(`${100 - wrong.length} / 100`) && result.includes(wrong.length > 2 ? '>Failed<' : '>Passed<'), `${tag}: result card with ${wrong.length} wrong: ${result.slice(0, 200)}`);
+    check((result.match(/<li>/g) || []).length === wrong.length, `${tag}: the result must list the ${wrong.length} wrong calls`);
+    els.mute.onclick();
+    check(t.io.writes === 0 && JSON.stringify(t.store) === '{}', `${tag}: ${t.io.writes} write(s) to storage: ${JSON.stringify(t.store)}`);
+    check(t.io.sent === 0 && JSON.stringify(t.ST) === stats, `${tag}: nothing may be sent, and no stats or badges changed`);
+  }
+  for (const q of ['', '?test=1', '?test=1000']) check(boot('2026-10-01T12:00:00', 1, null, undefined, q).S.mode !== 'test', `the format test must not open with "${q}"`);
+  check(!/(href|location)[^\n]{0,40}test=100/.test(html), 'the format test must not be linked from the page');
+}
+
 // ---------- daily streak and share text ----------
 {
   const d = boot('2026-10-05T09:00:00', 31);
@@ -415,4 +460,4 @@ if (failures.length) {
   for (const f of failures) console.error('  ' + f);
   process.exit(1);
 }
-console.log(`check passed: ${balls} balls over ${Object.keys(SEATS).length} seat views (${Object.keys(g.SEAT_CHOICES).length} seats), 5 tiers, singles and doubles, ${Object.keys(CONDITIONS).length} conditions (${dampBalls} damp-grass balls with 20% longer marks; alley balls: ${alley.singles} singles, all out; ${alley.doubles} doubles, all in); every ball from a plausible hitter (least net clearance ${(minClear * 1000).toFixed(1)} mm; landing spot moved for ${movedPct.map(p => p.toFixed(1) + '%').join('/')} by tier); ${landscapeBalls} balls on screen in the 16:9 landscape court; daily identical on ${dates.length} dates; ${DAILY_FIXTURE.date} daily (${DAILY_FIXTURE.level}) matches the frozen fixture`);
+console.log(`check passed: ${balls} balls over ${Object.keys(SEATS).length} seat views (${Object.keys(g.SEAT_CHOICES).length} seats), 5 tiers, singles and doubles, ${Object.keys(CONDITIONS).length} conditions (${dampBalls} damp-grass balls with 20% longer marks; alley balls: ${alley.singles} singles, all out; ${alley.doubles} doubles, all in); every ball from a plausible hitter (least net clearance ${(minClear * 1000).toFixed(1)} mm; landing spot moved for ${movedPct.map(p => p.toFixed(1) + '%').join('/')} by tier); ${landscapeBalls} balls on screen in the 16:9 landscape court; daily identical on ${dates.length} dates; ${DAILY_FIXTURE.date} daily (${DAILY_FIXTURE.level}) matches the frozen fixture; format test: 20 runs of 100 balls, 25 per seat, all within 2 to 30 mm, nothing saved or sent`);

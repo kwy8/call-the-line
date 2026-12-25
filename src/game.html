@@ -115,6 +115,11 @@ input.name:focus{outline:none;border-color:var(--navy)}
 .btn.tool{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding-inline:6px;font-size:19px}
 .btn.tool svg{flex:none;width:18px;height:18px}
 .btn.tool[disabled]{opacity:.4;cursor:default}
+.tools:has(#pause:not([hidden])){grid-template-columns:1fr 1fr}   /* the format test: Pause and Sound only */
+.hud .fail{color:var(--bad)}
+.misses{list-style:none;margin:0;padding:0;width:100%;max-width:320px;font-size:13px;line-height:1.35;font-variant-numeric:tabular-nums}
+.misses li{display:flex;justify-content:space-between;gap:10px;padding:1px 8px;border-radius:4px;text-align:left}
+.misses li:nth-child(odd){background:var(--paper)}
 footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
 footer button{appearance:none;border:0;background:none;color:var(--navy);font:inherit;text-decoration:underline;cursor:pointer;display:inline-block;min-height:44px;padding:13px 4px;margin:-13px -4px}
 footer button[disabled]{opacity:.4;text-decoration:none;cursor:default}
@@ -181,6 +186,7 @@ footer .legal a{color:inherit;text-decoration:underline;display:inline-block;min
   .tools{position:absolute;top:8px;right:8px;z-index:4;display:flex;gap:6px}
   .btn.tool{width:36px;min-height:36px;height:36px;padding:0;font-size:0;background:rgba(255,255,255,.9);border-width:2px}
   .btn.tool svg{width:18px;height:18px}
+  #pause{width:78px;font-size:16px}
   footer{position:absolute;top:8px;right:140px;z-index:4;display:block}
   footer .legal{display:none}
   footer button{min-height:36px;height:36px;margin:0;padding:0 12px;border:2px solid var(--navy);border-radius:6px;background:rgba(255,255,255,.9);
@@ -229,7 +235,7 @@ footer .legal a{color:inherit;text-decoration:underline;display:inline-block;min
 </g>
 <g><rect x="398.60" y="4.00" width="12.16" height="64.00" fill="#1F3A5F"/><circle cx="404.68" cy="44.96" r="16.64" fill="#D6E23A"/><path d="M392.37 37.31 c8.32 3.33 8.32 11.98 0 15.31" fill="none" stroke="#A9B520" stroke-width="1.66"/><path d="M417.00 37.31 c-8.32 3.33 -8.32 11.98 0 15.31" fill="none" stroke="#A9B520" stroke-width="1.66"/><rect x="398.60" y="4.00" width="12.16" height="64.00" fill="#1F3A5F"/></g>
 </svg></div>
-    <div class="hud">
+    <div class="hud" id="hud">
       <div><div class="k">Score</div><div class="v" id="score">0</div></div>
       <div><div class="k">Call</div><div class="v" id="callNo">–</div></div>
       <div><div class="k">Streak</div><div class="v" id="streak">0</div></div>
@@ -260,6 +266,7 @@ footer .legal a{color:inherit;text-decoration:underline;display:inline-block;min
   <div class="tools">
     <button class="btn ghost tool" id="rulesBtn" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><g fill="currentColor"><circle cx="3.5" cy="5" r="1.6"/><circle cx="3.5" cy="10" r="1.6"/><circle cx="3.5" cy="15" r="1.6"/></g><g stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7.5 5h10M7.5 10h10M7.5 15h10"/></g></svg>Rules</button>
     <button class="btn ghost tool" id="statsBtn" type="button"><svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><rect x="2" y="11" width="4" height="7" rx="1"/><rect x="8" y="6" width="4" height="12" rx="1"/><rect x="14" y="2" width="4" height="16" rx="1"/></svg>Stats</button>
+    <button class="btn ghost tool" id="pause" type="button" hidden>Pause</button>
     <button class="btn ghost tool" id="mute" type="button" aria-pressed="false"></button>
   </div>
 
@@ -276,6 +283,9 @@ footer .legal a{color:inherit;text-decoration:underline;display:inline-block;min
 const API_BASE = 'https://api.calltheline.site';
 // Running inside CrazyGames (the portal page or its game-files frame): load their SDK, report gameplay, no outbound links.
 const PORTAL = /(^|\.)crazygames\.com$/.test(location.hostname || '');
+
+// The format test (see "Format test" below): only with ?test=100 in the address, never on a portal
+const TEST100 = !PORTAL && new URLSearchParams(location.search||'').get('test')==='100';
 
 // ---------- Sport: everything tennis-specific, in one place ----------
 // Court in metres: x runs across the court, y along it from the outer edge of the near baseline (y = 0); the right
@@ -506,7 +516,7 @@ function drawScene(t){
   drawCourt(T, hz, ball ? ball.match : S.match, C, ()=>{ if(!ball) return;
     cx.save(); cx.beginPath(); cx.rect(0, top, W, H-rail-top); cx.clip(); drawHitter(ball); drawPartner(ball); cx.restore();
     drawToss(ball); });
-  if((replay && replay.mark) || (attract && attract.mark)) drawMark(ball);   // ghost replay or attract mode: the bounce mark
+  if((replay && replay.mark) || (attract && attract.mark) || testVerdict()) drawMark(ball);   // ghost replay, attract mode or format test: the bounce mark
   // ball
   if(ball && ball.vis){
     const sh=proj(ball.x,ball.y,0), r0=FPX*BALL_R/Math.max(sh.d,0.2);
@@ -531,7 +541,7 @@ function drawScene(t){
   cx.fillStyle='#16221B'; cx.fillRect(0,H-rail,W,rail);
   cx.fillStyle='rgba(255,255,255,.12)'; cx.fillRect(0,H-rail,W,2);
   cx.fillStyle='#D6E23A'; cx.font=`800 ${rf}px "Barlow Condensed", sans-serif`; cx.textAlign='left'; cx.fillText('LINE JUDGE · '+(ball?lineName(ball.seat,ball.match):lineName('sideline-right','singles')).toUpperCase(), 10, base);
-  const total = S.mode==='daily' ? DAILY_N : T.calls;
+  const total = runLength();
   cx.fillStyle='#F4F6F1'; cx.textAlign='right'; cx.fillText(S.mode==='practice' ? `PRACTICE · BALL ${S.call}` : `CALL ${Math.min(S.call,total)} OF ${total}`, W-10, base);
   if(replay){ // label the replay: top left, or top centre in landscape, where the HUD covers the corners
     const f=label(12,0.034), w=f*9.3, h=f*1.85, x=land?(W-w)/2:10;
@@ -539,7 +549,7 @@ function drawScene(t){
     cx.fillStyle='#D6E23A'; cx.font=`800 ${f}px "Barlow Condensed", sans-serif`; cx.textAlign='center'; cx.fillText('REPLAY · ¼ SPEED', x+w/2, 10+h*0.68);
   }
   if(coachOn()) drawCoach();
-  if(attract && attract.mark) drawVerdict(ball);
+  if((attract && attract.mark) || testVerdict()) drawVerdict(ball);
 }
 // Canvas text size: px in the column layouts; in landscape a share of the court's height, never smaller than px
 function label(px, share){ return land ? Math.max(px, Math.round(share*H*10)/10) : px; }
@@ -597,13 +607,13 @@ function drawCourt(T, hz, match, cond, behindNet){ // the whole doubles court, f
 // ---------- Ball ----------
 let R=Math.random; // swapped for a seeded generator during the daily challenge
 const rnd=(a,b)=>a+R()*(b-a);
-function newBall(){
+function newBall(margin){   // margin (m): set by the format test only; otherwise drawn here
   const T=TIERS[S.tier], seat=SEATS[S.seat], view=seat.view, V=seatGeom(view, S.match);
   cam.x=V.cam[0]; cam.y=V.cam[1]; cam.yaw=V.yaw; cam.flip=!!seat.flip;
   const v=rnd(T.speed[0],T.speed[1]), vy=-v;   // court speed, towards the judge's end
   const markL = MARK_L*(CONDITIONS[S.cond].skid||1);  // damp grass: the ball skids further, the mark is longer
   // margin between the mark's inner edge and the line's outer edge: negative = in, positive = out
-  const m = R()<0.22 ? rnd(0.06,0.22)*(R()<0.5?-1:1) : rnd(T.margin[0],T.margin[1])*(R()<0.5?-1:1);
+  const m = margin ?? (R()<0.22 ? rnd(0.06,0.22)*(R()<0.5?-1:1) : rnd(T.margin[0],T.margin[1])*(R()<0.5?-1:1));
   // Landing spot first, then a hitter who can reach it. along: distance along the judged line from the judge's end (down
   // the sideline, or across the court along the baseline/service line, scaled to fit inside its judged length). If no
   // plausible origin turns up for a spot (a fast ball can't dip into mid-court over the net), the spot moves deeper.
@@ -920,7 +930,7 @@ function stopAttract(){ attract=null; }
 function attractFrame(ts){
   if(ts>=attract.next){
     const keep={ seat:S.seat, match:S.match, cond:S.cond }, views=Object.keys(SEATS);
-    S.seat=views[Math.floor(Math.random()*views.length)]; S.match=Math.random()<0.5?'singles':'doubles'; S.cond=pickCond(S.tier, Math.random());
+    S.seat=views[Math.floor(Math.random()*views.length)]; if(S.mode!=='test'){ S.match=Math.random()<0.5?'singles':'doubles'; S.cond=pickCond(S.tier, Math.random()); }
     newBall(); Object.assign(S, keep);
     // look further down the court until the landing spot sits low in the picture
     for(let f=fwd(ball.xL,ball.yL)+ball.geo.aim, k=0; k<120 && proj(ball.xL,ball.yL,0).sy<H*ATTRACT.low; k++) setPitch(f+=0.25);
@@ -933,7 +943,7 @@ function attractFrame(ts){
 // The verdict over the mark, in the hoarding's style: "OUT · BY 12 MM"
 function drawVerdict(b){
   const v=verdict(b), text=`${v.word} · ${v.clearlyIn?'well inside':`by ${v.mm} mm`}`.toUpperCase();
-  const f=label(13,0.04), p=proj(b.xL,b.yL,0);
+  const f=testVerdict() && !land ? 32 : label(13,0.04), p=proj(b.xL,b.yL,0);   // the format test's only feedback: readable on a phone
   cx.font=`800 ${f}px "Barlow Condensed", sans-serif`;
   const w=(cx.measureText?.(text)?.width||f*8)+f*1.4, h=f*1.7;
   const x=Math.min(W-w-6, Math.max(6, p.sx-w/2)), y=Math.max(6, p.sy-h-f*1.2);
@@ -945,8 +955,8 @@ function startPoint(){
   S.call++;
   if(S.mode==='daily') S.tier=DAILY_LEVELS[S.daily.level].tier;
   const T=TIERS[S.tier], practice=S.mode==='practice';
-  pill(null, practice ? `Practice · ball ${S.call}` : `${cap(S.match)} · call ${S.call} of ${S.mode==='daily'?DAILY_N:T.calls}`);
-  stopAttract(); newBall(); callWindow=practice ? Infinity : T.win; resolved=false;   // practice: no timer
+  pill(null, practice ? `Practice · ball ${S.call}` : `${cap(S.match)} · call ${S.call} of ${runLength()}`);
+  stopAttract(); newBall(S.mode==='test' ? testMargin() : undefined); callWindow=practice ? Infinity : T.win; resolved=false;   // practice: no timer
   CG.start();
   $('timerTrack').style.visibility = practice ? 'hidden' : '';
   $('timer').style.width='100%'; setButtons(false); hideOverlay(); toast('');
@@ -955,12 +965,14 @@ function startPoint(){
   judgeSig=null; S.phase='flight'; tStart=performance.now()+preRoll(ball)*1000; cancelAnimationFrame(raf); raf=requestAnimationFrame(loop); hud();
   schedulePock(tStart-ball.t0*1000);   // the bounce happens -t0 s after the hit
 }
+function runLength(){ return S.mode==='daily' ? DAILY_N : S.mode==='test' ? TEST_N : TIERS[S.tier].calls; }   // calls in this run or tournament
 function setButtons(on){ $('btnIn').disabled=!on; $('btnOut').disabled=!on; $('rulesBtn').disabled=on; $('statsBtn').disabled=on; }
 function makeCall(c){ if(S.phase!=='window'||resolved) return; resolve(c,(performance.now()-callT)/1000); }
 function resolve(call, elapsed){
   resolved=true; S.phase='review'; setButtons(false);
   const right = call!==null && (call==='in')===ball.isIn;
   judgeSig = call===null ? null : { call, right, at:performance.now() };   // the judge's hands signal the call
+  if(S.mode==='test'){ testRecord(call, right); return; }   // the verdict on the court and the next ball, nothing else
   if(right && coach && S.mode==='career'){ coach=false; try{ localStorage.setItem('ctl.coached','1'); }catch(e){} }
   if(S.mode==='practice'){ // no score, no strikes, no stats or badges: just the call and this session's tally
     toast(call===null?'No call':CALL[call].toLowerCase(), right?'Correct':'Overruled');
@@ -1103,6 +1115,78 @@ function practiceStart(){
   PR=Object.fromEntries(PRACTICE_BANDS.map(x=>[x.key,{ ok:0, n:0 }]));
   pill(`Practice · ${DAILY_LEVELS[practiceLevel].name}`);
   practicePanel(); startPoint();
+}
+
+// ---------- Format test (?test=100 only) ----------
+// 100 balls in 4 blocks of 25, one block per seat in random order: singles, day, National's hard court, speeds and call
+// window with Pro's margins, half in and half out. A short verdict on the court after each call, then the next ball by
+// itself; no replay, review, strikes or points. Nothing is saved or sent, and leaving it loads the normal game.
+const TEST_N=100, TEST_BLOCK=25, TEST_PASS=98, TEST_TIER=DAILY_LEVELS[1].tier, TEST_MARGIN=TIERS[DAILY_LEVELS[2].tier].margin, TEST_HOLD_MS=1000;
+function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+function testStart(){
+  Object.assign(S, { mode:'test', tier:TEST_TIER, match:'singles', cond:'day', call:0, score:0, streak:0, over:0 });
+  // seats: the 4 blocks' views (either end at random); outs: which balls land out; log: the calls so far; ms: time played,
+  // without the seat cards and pauses; waiting: a pause is holding back the next serve
+  S.test={ seats:shuffle(Object.values(SEAT_CHOICES)).map(v=>v[Math.floor(Math.random()*v.length)]),
+           outs:shuffle(Array.from({length:TEST_N},(_,i)=>i%2===1)), log:[], ms:0, servedAt:0, verdict:false, paused:false, waiting:false };
+  $('hud').style.gap='14px'; $('rulesBtn').hidden=$('statsBtn').hidden=true; $('pause').hidden=false;
+  testSeatCard();
+}
+function testSeatCard(){
+  const T=TIERS[S.tier], n=S.call, seat=S.test.seats[n/TEST_BLOCK];
+  S.phase='idle'; S.test.verdict=false; testPause(false); $('pause').disabled=true; pill('Format test');
+  card(`
+    <span class="tag">Seat ${n/TEST_BLOCK+1} of ${TEST_N/TEST_BLOCK}</span>
+    <h2>${SEATS[seat].name}</h2>
+    <div class="chips"><span class="chip"><b>${T.surf}</b></span><span class="chip"><b>${TEST_BLOCK}</b> calls</span><span class="chip">up to <b>${Math.round(T.speed[1]*3.6)}</b> km/h</span><span class="chip"><b>${T.win}</b> s to call</span><span class="chip"><b>${CONDITIONS[S.cond].name}</b></span></div>
+    ${seatDiagram(seat, S.match)}
+    <div class="row"><button class="btn" id="go">Play</button></div>
+  `, { attract:true });
+  $('go').onclick=testServe;
+  previewSeat(seat, S.match, S.cond); S.call=n; hud();
+}
+function testServe(){ S.test.verdict=false; S.test.servedAt=performance.now(); $('pause').disabled=false; startPoint(); }
+function testMargin(){ return rnd(TEST_MARGIN[0],TEST_MARGIN[1])*(S.test.outs[S.call-1]?1:-1); }
+function testVerdict(){ return S.mode==='test' && S.test.verdict; }
+function testWrong(){ return S.test.log.filter(c=>!c.right).length; }
+function testRecord(call, right){
+  S.test.log.push({ seat:SEATS[S.seat].name, call, right, m:ball.m, v:verdict(ball) });
+  S.test.verdict=true; hud();
+  eagleTimer=setTimeout(testNext, TEST_HOLD_MS);
+}
+function testNext(){
+  const X=S.test; if(!X.waiting) X.ms+=performance.now()-X.servedAt;
+  if(S.call>=TEST_N){ testResult(); return; }
+  if(S.call%TEST_BLOCK===0){ testSeatCard(); return; }   // the card is a pause of its own
+  X.waiting=X.paused;
+  if(X.paused) toast('Paused'); else testServe();
+}
+// Pause lets the ball in play be called, then holds back the next serve
+function testPause(on){
+  const X=S.test; X.paused=on; $('pause').textContent = on ? 'Resume' : 'Pause';
+  if(!on && X.waiting){ X.waiting=false; testServe(); }
+}
+$('pause').onclick=()=>testPause(!S.test.paused);
+function testHud(){
+  const wrong=testWrong(), failed=wrong>TEST_N-TEST_PASS;
+  $('hud').innerHTML=`<div><div class="k">Call</div><div class="v">${S.call} / ${TEST_N}</div></div><div><div class="k">Wrong</div><div class="v">${wrong}</div></div>
+    <div class="v${failed?' fail':''}">${failed?'Failed':`Pass: ${TEST_PASS}`}</div>`;
+}
+function testResult(){
+  const X=S.test, right=TEST_N-testWrong(), passed=right>=TEST_PASS, secs=Math.round(X.ms/1000);
+  const misses=X.log.filter(c=>!c.right).sort((a,b)=>Math.abs(a.m)-Math.abs(b.m)).slice(0,5);
+  S.phase='end'; X.verdict=false; $('pause').disabled=true;
+  card(`
+    <span class="tag ${passed?'good':'bad'}">${passed?'Passed':'Failed'}</span>
+    <h2 class="${passed?'good':'bad'}">${right} / ${TEST_N}</h2>
+    <div class="chips"><span class="chip">time <b>${Math.floor(secs/60)}:${String(secs%60).padStart(2,'0')}</b></span>${X.seats.map(id=>{
+      const of=X.log.filter(c=>c.seat===SEATS[id].name), ok=of.filter(c=>c.right).length;
+      return `<span class="chip">${SEATS[id].name} <b>${Math.round(100*ok/of.length)}%</b></span>`; }).join('')}</div>
+    ${misses.length?`<span class="hint">Closest calls you got wrong</span><ol class="misses">${misses.map(c=>
+      `<li><span>${c.seat} · ${c.call?`you called ${CALL[c.call]}`:'no call'}</span><b>${c.v.word} by ${c.v.mm} mm</b></li>`).join('')}</ol>`:''}
+    <div class="row"><button class="btn" id="again">Run again</button></div>
+  `);
+  $('again').onclick=testStart;
 }
 
 // ---------- Eagle-Eye review ----------
@@ -1691,6 +1775,7 @@ function dailyExit(){ goHome(); }
 // Back to the start screen from anywhere: stop the ball, drop any pending review, reset the run.
 // A career run's score still counts towards the best; a daily attempt stays used.
 function goHome(){
+  if(S.mode==='test'){ location.href=location.pathname; return; }   // out of the format test: load the normal game
   S.run++; cancelAnimationFrame(raf); clearTimeout(eagleTimer); cancelPock(); stopReplay(); resolved=true; CG.stop();
   if(S.mode==='career' && S.phase!=='end') saveBest();
   S.mode='career'; S.seat='sideline-right'; S.match='singles'; S.cond='day'; S.tier=0; S.call=0; S.over=0; S.score=0; S.streak=0; S.rescued=false; R=Math.random;
@@ -1719,6 +1804,7 @@ function pill(name, prog){
   $('tSw').style.background=T.court; $('tProg').textContent = prog ? `${T.surf} · ${prog}` : T.surf;
 }
 function hud(){
+  if(S.mode==='test'){ testHud(); return; }
   const practice=S.mode==='practice';   // practice keeps no score or streak, and counts balls without a total
   $('score').textContent=practice?'–':S.score.toLocaleString(); $('streak').textContent=practice?'–':S.streak; $('best').textContent=S.best.toLocaleString();
   // this call out of the tournament's (or the daily's) total, counting the ball in play; a dash before the first call
@@ -1764,7 +1850,7 @@ function renderMute(){ // speaker with sound waves, or with a slash through it w
     : '<path d="M13 7a4.2 4.2 0 0 1 0 6M15.5 4.5a7.8 7.8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'}</svg>Sound`;
   b.setAttribute('aria-pressed', String(!S.muted)); b.setAttribute('aria-label', 'Sound '+(S.muted?'off':'on'));
 }
-$('mute').onclick=()=>{ S.muted=!S.muted; if(S.muted) cancelPock(); renderMute(); try{localStorage.setItem('ctl.mute',S.muted?'1':'0')}catch(e){} };
+$('mute').onclick=()=>{ S.muted=!S.muted; if(S.muted) cancelPock(); renderMute(); if(!TEST100) try{localStorage.setItem('ctl.mute',S.muted?'1':'0')}catch(e){} };
 renderMute();
 
 // ---------- Boot ----------
@@ -1775,7 +1861,7 @@ function sportText(){ // the call buttons' words, from SPORT
 // Play is the one click); returning players on the site get the menu.
 function start(){
   booted=true; loadSheet(); loadHands(); sportText(); if(PORTAL) $('legal').hidden=true; pill(TIERS[0].name); hud(); setPitch(6); newBall(); ball.vis=false; drawScene(0);
-  PORTAL || ST.calls===0 ? careerStart() : menu();
+  if(TEST100) testStart(); else PORTAL || ST.calls===0 ? careerStart() : menu();
 }
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start();
 })();

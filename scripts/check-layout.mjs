@@ -5,7 +5,7 @@
 //   npm run check:layout   (also part of npm run check; needs npx playwright install chromium)
 // Screens: the first visit's tournament card, a ball in play (with the coaching overlay), the review card, promotion,
 // the next tournament's card, game over, Rules, Stats, the menu, the practice card, practice, every later tournament up
-// to champion, and the daily at each level: intro, leaderboard, name card, review and results.
+// to champion, and the daily at each level: intro, leaderboard, name card, review and results, and the format test.
 import { execSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { serveWww, withStateHook } from './serve-www.mjs';
@@ -51,7 +51,7 @@ const pillProblems = page => page.evaluate(() => {
   if (!T) return ['pill: no court painted'];
   const name = $('tName').textContent, prog = $('tProg').textContent, probe = document.createElement('i');
   probe.style.background = T.court;
-  if (prog.split(' · ')[0] !== T.surf || $('tSw').style.background !== probe.style.background || !(name === T.name || /^(Daily #\d+|Practice · \w+)$/.test(name)))
+  if (prog.split(' · ')[0] !== T.surf || $('tSw').style.background !== probe.style.background || !(name === T.name || /^(Daily #\d+|Practice · \w+|Format test)$/.test(name)))
     bad.push(`pill says "${name} · ${prog}" over the ${T.name} court (${T.surf})`);
   return bad;
 });
@@ -123,6 +123,19 @@ for (const [w, h] of SIZES) {
     await page.locator('#nx').click(); await expect(`daily results ${date}`, '#back');
     await page.locator('#back').click(); await expect(`menu after daily ${date}`, '#practice');
   }
+  // the hidden format test: the seat card, the verdict on the court, paused, failed in the HUD, and the fullest result
+  await page.goto(server.url + '?test=100'); await expect('format test: seat card', '#go'); await page.locator('#go').click();
+  const testCall = async right => {
+    await page.waitForFunction(() => !document.getElementById('btnIn').disabled, null, { timeout: 10000 });
+    await page.locator(await page.evaluate(() => window.__ctl.ball.isIn) === right ? '#btnIn' : '#btnOut').click();
+  };
+  await expect('format test: ball in play', '#pause');
+  await testCall(false); await expect('format test: verdict', '#pause'); await page.locator('#pause').click();
+  await page.waitForTimeout(1100); await expect('format test: paused', '#pause'); await page.locator('#pause').click();
+  await page.evaluate(() => { const { S } = window.__ctl, X = S.test, names = ['Right sideline', 'Left sideline', 'Baseline', 'Service line'];   // on to ball 100 with 99 calls logged
+    while (X.log.length < 99) { const i = X.log.length; X.log.push({ seat: names[i % 4], call: i % 2 ? 'in' : 'out', right: i > 6, m: 0.02, v: { word: 'Long', mm: 20 } }); } S.call = 100; });
+  await testCall(true); await expect('format test: failed', '#pause'); await expect('format test: result', '#again');
+  await page.locator('#home').click(); await page.locator('#practice').waitFor({ timeout: 10000 }).catch(() => failures.push(`${w}x${h}: Menu must leave the format test for the normal menu`));
   await context.close();
 }
 await browser.close(); server.close();
